@@ -117,4 +117,20 @@ class RelayEndpointTest {
         assertEquals(2, list.size)
         assertEquals(listOf("bad_host"), RelayEndpoint.invalidEntries(listOf("a.example.com bad_host")))
     }
+
+    @Test
+    fun selfHostedRelayNeverSplitsClientHello() {
+        // Whitelist filters must read the allowed SNI in the first packet.
+        val relay = RelayEndpoint.parse("wss://relay.example.ru?ip=203.0.113.7&sni=vk.com")!!
+        assertFalse(relay.splitClientHello(globalSplit = true))
+        assertFalse(relay.splitClientHello(globalSplit = false))
+    }
+
+    @Test
+    fun workerFollowsGlobalSplitSetting() {
+        val worker = RelayEndpoint.parseWorkers(listOf("abc.user.workers.dev"), allowTls = true)
+            .first { it.secure }
+        assertTrue(worker.splitClientHello(globalSplit = true))
+        assertFalse(worker.splitClientHello(globalSplit = false))
+    }
 }

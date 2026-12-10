@@ -65,6 +65,15 @@ class RelayEndpoint(
         else -> Tls.Verify.FULL
     }
 
+    /**
+     * Whether the TLS ClientHello towards this endpoint may be split. Never
+     * for a self-hosted relay: it exists for whitelist networks, and there the
+     * filter has to read the allowed SNI in the first packet; a split hello
+     * hides it and the flow is dropped as "not on the list". Workers keep the
+     * global setting (they are fought by blacklist DPI, where the split helps).
+     */
+    fun splitClientHello(globalSplit: Boolean): Boolean = cloudflare && globalSplit
+
     @Throws(Exception::class)
     fun connect(dst: String, dc: Int, timeoutMs: Int, bufferSize: Int, connectTimeoutMs: Int = timeoutMs): RawWebSocket =
         RawWebSocket.connect(
@@ -78,6 +87,7 @@ class RelayEndpoint(
             port = port,
             verify = verifyMode(),
             connectTimeoutMs = connectTimeoutMs,
+            splitFirstPacket = splitClientHello(Tls.fragmentByDefault),
         )
 
     override fun toString(): String = id

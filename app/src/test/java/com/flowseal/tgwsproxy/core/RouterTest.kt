@@ -165,4 +165,15 @@ class RouterTest {
         assertNull(up)
         assertTrue(System.currentTimeMillis() - t0 < 1_000)
     }
+
+    @Test
+    fun detourPreferenceExpiresSoonerThanDirect() {
+        // A remembered CF/relay/TCP win keeps the faster direct route from
+        // winning back, so it must not stick for long.
+        for (r in listOf(Route.CF, Route.RELAY, Route.TCP)) {
+            assertTrue(Router.preferenceTtl(r) < Router.preferenceTtl(Route.DIRECT))
+            assertTrue(Router.preferenceTtl(r) <= 5 * 60_000L)
+        }
+        assertEquals(Router.preferenceTtl(Route.DIRECT), Router.preferenceTtl(Route.POOL))
+    }
 }

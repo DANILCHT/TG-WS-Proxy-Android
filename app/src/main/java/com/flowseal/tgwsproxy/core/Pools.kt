@@ -21,7 +21,11 @@ class WsPool(private val executor: ExecutorService) {
         // Mirrors upstream REFILL_BACKOFF_INITIAL = 1.0: a failed refill is
         // retried almost immediately, then backs off exponentially.
         const val REFILL_BACKOFF_INITIAL_MS = 1_000L
-        const val REFILL_BACKOFF_MAX_MS = 3_600_000L
+
+        // Upstream caps at an hour. The refill is also what notices that the
+        // direct route works again (a pooled socket is used before any race),
+        // so an hour meant an hour on CF/relay with high ping after a blip.
+        const val REFILL_BACKOFF_MAX_MS = 2 * 60_000L
         const val REFILL_BACKOFF_MAX_SHIFT = 12
     }
 

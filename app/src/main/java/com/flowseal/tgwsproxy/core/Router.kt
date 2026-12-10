@@ -243,10 +243,28 @@ class Router(
 ) {
 
     companion object {
-        private const val IP_FAIL_COOLDOWN_MS = 3_600_000L
+        /**
+         * One direct-WS timeout used to push the direct route behind CF and
+         * relays for an hour, so a single lost packet meant an hour of the
+         * slower detours (the "ping is sometimes high" reports). A few
+         * minutes is enough to stop hammering a really blocked address.
+         */
+        private const val IP_FAIL_COOLDOWN_MS = 3 * 60_000L
         private const val DC_FAIL_COOLDOWN_MS = 60_000L
         private const val WS_BLACKLIST_COOLDOWN_MS = 600_000L
         private const val PREFERENCE_TTL_MS = 15 * 60_000L
+
+        /**
+         * A detour (CF, relay, TCP) that won is remembered only briefly: it
+         * gets a head start over the direct route, so while remembered the
+         * faster direct route can never win the race back.
+         */
+        private const val DETOUR_PREFERENCE_TTL_MS = 3 * 60_000L
+
+        internal fun preferenceTtl(route: Route): Long = when (route) {
+            Route.POOL, Route.DIRECT, Route.FRONTED -> PREFERENCE_TTL_MS
+            else -> DETOUR_PREFERENCE_TTL_MS
+        }
         private const val DEMOTE_MS = 90_000L
         private const val RACE_DEADLINE_MS = 25_000L
         private const val CONNECT_TIMEOUT_MS = 5_000
@@ -296,7 +314,7 @@ class Router(
     }
 
     fun routeSummary(now: Long): String {
-        val active = preferred.entries.filter { now - it.value.second < PREFERENCE_TTL_MS }
+        val active = preferred.entries.filter { now - it.value.second < preferenceTtl(it.value.first) }
             .sortedBy { it.key }
         return if (active.isEmpty()) "none" else active.joinToString(", ") { "DC${it.key}=${it.value.first.tag}" }
     }
@@ -334,7 +352,7 @@ class Router(
             Logger.i("[$label] DC$dc$mediaTag WS blacklisted for ${(blacklistUntil - now) / 1000}s -> fallback")
         }
 
-        val pref = preferred[dcKey]?.takeIf { now - it.second < PREFERENCE_TTL_MS }?.first
+        val pref = preferred[dcKey]?.takeIf { now - it.second < preferenceTtl(it.first) }?.first
         val demoted = HashSet<Route>()
         for (r in Route.values()) if ((demotedUntil["$dcKey/${r.tag}"] ?: 0L) > now) demoted.add(r)
         // Upstream skips the direct route after a timeout; here it is only tried last.
