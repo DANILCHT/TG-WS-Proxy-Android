@@ -66,7 +66,7 @@ class UpdateFlow(
     }
 
     private fun offer(release: UpdateChecker.Release, current: String) {
-        val notes = release.notes.trim().take(700)
+        val notes = UpdateChecker.excerpt(release.notes)
         val message = buildString {
             append(text(R.string.update_installed, current))
             if (release.sizeBytes > 0) append(" · ").append(Formatter.formatShortFileSize(activity, release.sizeBytes))

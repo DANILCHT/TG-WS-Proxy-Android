@@ -109,7 +109,7 @@
     <string name="notif_traffic">↑%1$s ↓%2$s · connections: %3$d</string>
 
     <string name="field_quiet_notification">Quiet notification</string>
-    <string name="help_quiet_notification">Removes counters and the Stop button, hides the notification from the lock screen and collapses it at the bottom of the shade. Android does not allow removing it completely — a background service without a notification gets killed by the system. To hide it entirely, turn the notification off in system settings; the proxy keeps working, but the system may stop it sooner.</string>
+    <string name="help_quiet_notification">Removes counters and buttons, hides the notification from the lock screen and collapses it at the bottom of the shade. Android does not allow removing it completely — a background service without a notification gets killed by the system. To hide it entirely, turn the notification off in system settings; the proxy keeps working, but the system may stop it sooner.</string>
     <string name="field_auto_update">Check for updates automatically</string>
     <string name="help_auto_update">Asks GitHub for a new version every few hours in the background, even when the app is closed. If GitHub is blocked, the check goes through DNS-over-HTTPS and known GitHub addresses.</string>
 

@@ -52,6 +52,12 @@ object Diagnostics {
         val whitelistSuspected: Boolean,
         val cfHttpOk: Boolean = false,
         val cfTlsOk: Boolean = false,
+        /** False without DC addresses in the settings: there was nothing to check then. */
+        val directTried: Boolean = true,
+        /** What is switched on already, so that the advice does not ask for it again. */
+        val relayFirst: Boolean = false,
+        val frontingFirst: Boolean = false,
+        val tlsSplit: Boolean = false,
     )
 
     /** [proxyOn]: the proxy has already set up TLS and the VPN bypass according to [cfg]. */
@@ -189,6 +195,10 @@ object Diagnostics {
             val outcome = Outcome(
                 tcpOk, directOk, frontedOk, endpoints.isNotEmpty(), relayOk,
                 cfHttpOk || cfTlsOk, whitelist, cfHttpOk, cfTlsOk,
+                directTried = dcs.isNotEmpty(),
+                relayFirst = cfg.relayFirst,
+                frontingFirst = cfg.frontingFirst,
+                tlsSplit = cfg.fragmentClientHello && cfg.fragmentDelayMs > 0,
             )
             val report = Report(checks, buildRecommendation(outcome, russian))
             Logger.i("Diagnostics:\n${report.text()}")
@@ -253,34 +263,41 @@ object Diagnostics {
      */
     fun buildRecommendation(o: Outcome, russian: Boolean = false): String {
         fun t(en: String, ru: String) = if (russian) ru else en
+        val direct =
+            if (o.directTried) t("Direct is blocked", "Прямой путь закрыт")
+            else t("There are no DC addresses for the direct route", "Адреса DC для прямого пути не заданы")
         return when {
             o.directOk -> t(
                 "Direct route works — no evasion needed.",
                 "Прямой маршрут работает — обход не нужен.",
             )
-            o.relayOk && o.whitelistSuspected -> t(
-                "Whitelist mode — your relay works; enable \"Relay first\".",
-                "Режим белых списков — ваш relay работает; включите «Relay в приоритете».",
+            o.relayOk && o.relayFirst -> t(
+                "$direct, your relay works and goes first — nothing to change.",
+                "$direct, ваш relay работает и уже стоит первым — менять ничего не нужно.",
             )
             o.relayOk -> t(
-                "Direct is blocked, your relay works — enable \"Relay first\" for the lowest ping.",
-                "Прямой путь закрыт, ваш relay работает — включите «Relay в приоритете» для меньшего пинга.",
+                "$direct, your relay works — enable \"Relay first\" for the lowest ping.",
+                "$direct, ваш relay работает — включите «Relay в приоритете» для меньшего пинга.",
+            )
+            o.frontedOk && o.frontingFirst -> t(
+                "Direct is filtered, the neutral SNI works and goes first — nothing to change.",
+                "Прямой путь фильтруется, нейтральный домен проходит и уже стоит первым — менять ничего не нужно.",
             )
             o.frontedOk -> t(
                 "Direct is filtered, neutral SNI works — enable fronting-first.",
                 "Прямой путь фильтруется, нейтральный SNI проходит — включите «Сразу подставлять нейтральный домен».",
             )
             o.cfHttpOk && !o.cfTlsOk -> t(
-                "Direct is blocked and TLS to Cloudflare is filtered, but plain HTTP (port 80) works — the proxy switches to it automatically.",
-                "Прямой путь закрыт и TLS к Cloudflare режется, но обычный HTTP (порт 80) проходит — прокси сам переключается на него.",
+                "$direct, TLS to Cloudflare is filtered, but plain HTTP (port 80) works — the proxy switches to it automatically.",
+                "$direct, TLS к Cloudflare режется, но обычный HTTP (порт 80) проходит — прокси сам переключается на него.",
             )
             o.cfTlsOk && !o.cfHttpOk -> t(
-                "Direct is blocked, Cloudflare works over TLS (port 80 is closed) — used automatically.",
-                "Прямой путь закрыт, Cloudflare работает по TLS (порт 80 закрыт) — используется автоматически.",
+                "$direct, Cloudflare works over TLS (port 80 is closed) — used automatically.",
+                "$direct, Cloudflare работает по TLS (порт 80 закрыт) — используется автоматически.",
             )
             o.cfOk -> t(
-                "Direct is blocked — the Cloudflare (CF) fallback works.",
-                "Прямой путь закрыт — резерв через Cloudflare (CF) работает.",
+                "$direct — the Cloudflare (CF) fallback works.",
+                "$direct — резерв через Cloudflare (CF) работает.",
             )
             o.whitelistSuspected && o.relayConfigured -> t(
                 "Whitelist mode and the relay is unreachable — host it in a network your operator allows.",
@@ -289,6 +306,10 @@ object Diagnostics {
             o.whitelistSuspected -> t(
                 "Whitelist mode: Telegram and Cloudflare are cut off. Only a relay on an allowed network helps — see \"Whitelist bypass\".",
                 "Режим белых списков: Telegram и Cloudflare отрезаны. Поможет только relay в разрешённой сети — см. «Обход белых списков».",
+            )
+            o.tcpOk && o.tlsSplit -> t(
+                "TCP connects but TLS fails even with the split — a relay helps, see \"Whitelist bypass\".",
+                "TCP подключается, но TLS не проходит даже с разрезом — поможет relay, см. «Обход белых списков».",
             )
             o.tcpOk -> t(
                 "TCP connects but TLS fails — enable the TLS split and a split delay.",
