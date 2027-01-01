@@ -52,7 +52,7 @@
     <string name="field_host">IP-адрес прослушивания</string>
     <string name="hint_host">127.0.0.1 — только это устройство. 0.0.0.0 — доступен всей локальной сети.</string>
     <string name="field_port">Порт</string>
-    <string name="help_port">Любой свободный порт от 1 до 65535. В Telegram укажите такой же.</string>
+    <string name="help_port">Любой свободный порт от 1024 до 65535. В Telegram укажите такой же.</string>
     <string name="field_secret">Secret (32 hex-символа)</string>
     <string name="help_secret">Пароль, по которому Telegram подключается к прокси. Никому не сообщайте; после смены прокси нужно добавить заново.</string>
     <string name="field_dc_ip">Датацентры (DC:IP, через запятую)</string>

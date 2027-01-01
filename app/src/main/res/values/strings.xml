@@ -53,7 +53,7 @@
     <string name="field_host">Listen host</string>
     <string name="hint_host">127.0.0.1 — this device only. 0.0.0.0 — reachable by the whole local network.</string>
     <string name="field_port">Listen port</string>
-    <string name="help_port">Any free port from 1 to 65535. Use the same value in Telegram.</string>
+    <string name="help_port">Any free port from 1024 to 65535. Use the same value in Telegram.</string>
     <string name="field_secret">Secret (32 hex chars)</string>
     <string name="help_secret">The password Telegram authenticates with. Keep it private; regenerating it means re-adding the proxy.</string>
     <string name="field_dc_ip">DC IPs (DC:IP, comma separated)</string>
