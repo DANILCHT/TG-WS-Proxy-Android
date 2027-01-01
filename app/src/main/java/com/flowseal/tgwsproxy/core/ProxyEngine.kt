@@ -214,8 +214,12 @@ class ProxyEngine(
             shutdownExecutors()
             lastError = null
         }
-        // So that the port and the counters are settled for the next engine.
-        runCatching { workers.awaitTermination(STOP_WAIT_MS, TimeUnit.MILLISECONDS) }
+        // So that the port and the counters are settled for the next engine: a
+        // thread inside accept() keeps the socket open until it is out of there.
+        runCatching {
+            acceptThread?.join(STOP_WAIT_MS)
+            workers.awaitTermination(STOP_WAIT_MS, TimeUnit.MILLISECONDS)
+        }
         Logger.i("Proxy stopped. Final stats: ${Stats.summary()}")
         owner.onModeChanged()
     }
@@ -385,7 +389,8 @@ class ProxyEngine(
                 !config.fragmentClientHello -> "disabled"
                 !Tls.canSplitHandshake -> "not possible on this Android version"
                 else -> "ClientHello in 2 TCP segments" +
-                    if (config.fragmentDelayMs > 0) " (+${config.fragmentDelayMs}ms)" else ""
+                    (if (config.fragmentDelayMs > 0) " (+${config.fragmentDelayMs}ms)" else "") +
+                    ", never to a relay"
             }
         )
         if (config.frontingFirst) Logger.i("  Fronting SNI:  ${config.frontingSni} (first attempt)")

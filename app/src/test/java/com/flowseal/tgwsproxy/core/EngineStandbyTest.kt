@@ -182,11 +182,14 @@ class EngineStandbyTest {
 
     @Test
     fun stopAlsoWorksInStandby() {
-        val cfg = config()
-        val engine = start(cfg, active = false)
-        engine.stop()
-        assertFalse(engine.isRunning)
-        assertTrue(runCatching { client(cfg) }.isFailure)
-        assertFalse(engine.resume())
+        // The port has to be free right away, for the next engine.
+        repeat(20) {
+            val cfg = config()
+            val engine = start(cfg, active = false)
+            engine.stop()
+            assertFalse(engine.isRunning)
+            assertTrue(runCatching { client(cfg) }.isFailure)
+            assertFalse(engine.resume())
+        }
     }
 }
