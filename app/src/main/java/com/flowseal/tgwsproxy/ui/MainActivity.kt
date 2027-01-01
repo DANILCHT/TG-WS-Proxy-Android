@@ -17,6 +17,7 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.text.format.Formatter
 import android.view.MenuItem
 import android.view.View
 import android.widget.CompoundButton
@@ -29,10 +30,8 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.isVisible
-import androidx.core.view.updatePadding
 import com.flowseal.tgwsproxy.R
 import com.flowseal.tgwsproxy.auto.TelegramWatch
-import com.flowseal.tgwsproxy.core.Const
 import com.flowseal.tgwsproxy.core.Crypto
 import com.flowseal.tgwsproxy.core.Diagnostics
 import com.flowseal.tgwsproxy.core.LanAddress
@@ -418,12 +417,8 @@ class MainActivity : AppCompatActivity() {
 
     // ------------------------------------------------------------------- the form
 
-    private fun showSaveBar() = with(binding) {
-        val changed = form.changed
-        saveBar.isVisible = changed
-        // So that the bar does not hide the last section.
-        val space = if (changed) resources.getDimensionPixelSize(R.dimen.save_bar_space) else 0
-        contentScroll.updatePadding(bottom = space)
+    private fun showSaveBar() {
+        binding.saveBar.isVisible = form.changed
     }
 
     /** False if there is a mistake in the form; the user knows about it then. */
@@ -511,8 +506,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun showStats() = with(binding) {
         if (proxy.state.phase != Phase.ACTIVE) return
-        show(statUp, Const.humanBytes(Stats.bytesUp.get()))
-        show(statDown, Const.humanBytes(Stats.bytesDown.get()))
+        show(statUp, Formatter.formatShortFileSize(this@MainActivity, Stats.bytesUp.get()))
+        show(statDown, Formatter.formatShortFileSize(this@MainActivity, Stats.bytesDown.get()))
         show(statActive, Stats.connectionsActive.get().toString())
         val ms = Stats.connectMsAvg
         val route = mainRoute()
@@ -626,10 +621,9 @@ class MainActivity : AppCompatActivity() {
 
     private fun say(text: String, button: Int, action: () -> Unit) {
         if (isDestroyed) return
-        val bar = Snackbar.make(binding.root, text, Snackbar.LENGTH_LONG)
+        val bar = Snackbar.make(binding.coordinator, text, Snackbar.LENGTH_LONG)
         bar.view.findViewById<TextView>(com.google.android.material.R.id.snackbar_text)?.maxLines = 6
         if (button != 0) bar.setAction(button) { action() }.setDuration(8_000)
-        if (binding.saveBar.isVisible) bar.anchorView = binding.saveBar
         bar.show()
     }
 }

@@ -228,7 +228,7 @@
     <string name="diagnostics_failed">The check failed: %1$s</string>
 
     <!-- Form -->
-    <string name="msg_unsaved">There are unsaved changes</string>
+    <string name="msg_unsaved">Not saved yet</string>
     <string name="action_discard">Discard</string>
     <string name="section_open">open</string>
     <string name="section_folded">folded</string>

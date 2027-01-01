@@ -7,9 +7,9 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.text.format.Formatter
 import androidx.core.app.NotificationCompat
 import com.flowseal.tgwsproxy.R
-import com.flowseal.tgwsproxy.core.Const
 import com.flowseal.tgwsproxy.core.Settings
 import com.flowseal.tgwsproxy.core.Stats
 import com.flowseal.tgwsproxy.service.ProxyController.Phase
@@ -134,8 +134,8 @@ class ProxyNotifications(private val context: Context) {
 
     private fun trafficText(): String = context.getString(
         R.string.notif_traffic,
-        Const.humanBytes(Stats.bytesUp.get()),
-        Const.humanBytes(Stats.bytesDown.get()),
+        Formatter.formatShortFileSize(context, Stats.bytesUp.get()),
+        Formatter.formatShortFileSize(context, Stats.bytesDown.get()),
         Stats.connectionsActive.get(),
     )
 

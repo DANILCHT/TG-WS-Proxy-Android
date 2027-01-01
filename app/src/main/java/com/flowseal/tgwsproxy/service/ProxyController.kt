@@ -127,8 +127,14 @@ class ProxyController private constructor(private val app: Context) {
     /** Opens the port and waits for Telegram, unless the proxy is on already. */
     fun waitForTelegram() = request { launch(active = false) }
 
-    /** As it was before the process died. */
-    fun restore() = request { launch(active = settings.wasActive || !settings.autoOn) }
+    /**
+     * As it was before the process died. Whether Telegram has been left in the
+     * meantime is not known, but when the proxy goes on and off with it, it is
+     * enough to wait: an open Telegram connects at once.
+     */
+    fun restore() = request {
+        launch(active = !settings.autoOn || (settings.wasActive && !settings.autoOff))
+    }
 
     /** Starts afresh, with the settings as they are now. */
     fun restart() = request {

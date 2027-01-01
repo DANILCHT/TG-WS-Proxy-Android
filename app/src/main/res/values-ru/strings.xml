@@ -227,7 +227,7 @@
     <string name="diagnostics_failed">Проверка не удалась: %1$s</string>
 
     <!-- Form -->
-    <string name="msg_unsaved">Есть несохранённые изменения</string>
+    <string name="msg_unsaved">Не сохранено</string>
     <string name="action_discard">Отменить</string>
     <string name="section_open">раскрыт</string>
     <string name="section_folded">свёрнут</string>

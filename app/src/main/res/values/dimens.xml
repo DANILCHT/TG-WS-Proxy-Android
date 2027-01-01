@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <!-- Free space at the end of the list while the bar with the Save button is shown. -->
-    <dimen name="save_bar_space">84dp</dimen>
-</resources>

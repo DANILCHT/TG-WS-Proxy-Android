@@ -2,9 +2,9 @@ package com.flowseal.tgwsproxy.ui
 
 import android.os.Handler
 import android.os.Looper
+import android.text.format.Formatter
 import androidx.appcompat.app.AppCompatActivity
 import com.flowseal.tgwsproxy.R
-import com.flowseal.tgwsproxy.core.Const
 import com.flowseal.tgwsproxy.core.Logger
 import com.flowseal.tgwsproxy.core.Settings
 import com.flowseal.tgwsproxy.core.UpdateChecker
@@ -69,7 +69,7 @@ class UpdateFlow(
         val notes = release.notes.trim().take(700)
         val message = buildString {
             append(text(R.string.update_installed, current))
-            if (release.sizeBytes > 0) append(" · ").append(Const.humanBytes(release.sizeBytes))
+            if (release.sizeBytes > 0) append(" · ").append(Formatter.formatShortFileSize(activity, release.sizeBytes))
             append("\n\n").append(text(R.string.update_signature_warning))
             if (notes.isNotEmpty()) append("\n\n").append(notes)
         }
