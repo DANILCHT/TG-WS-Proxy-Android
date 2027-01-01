@@ -141,7 +141,7 @@ keytool -genkeypair -v -keystore tgwsproxy-release.jks \
 
 ## Сборка в GitHub Actions
 
-Workflow `.github/workflows/android.yml` на каждый push запускает тесты, lint и debug-сборку, APK кладёт в артефакты. Подписанный release собирается, только если в репозитории заданы секреты:
+Workflow `.github/workflows/android.yml` на push в `main` и на pull request запускает тесты, lint и debug-сборку, APK кладёт в артефакты. Подписанный release собирается, только если в репозитории заданы секреты:
 
 `KEYSTORE_BASE64` (ключ в base64), `KEYSTORE_PASSWORD`, `KEY_ALIAS`, `KEY_PASSWORD` — в Settings → Secrets and variables → Actions.
 
