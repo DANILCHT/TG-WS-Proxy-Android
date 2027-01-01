@@ -7,4 +7,7 @@
     <color name="status_wait">#9A5B00</color>
     <color name="status_error">#C62828</color>
     <color name="status_off">#6E6E73</color>
+    <color name="status_bar">#1C93D2</color>
+    <color name="card_stroke">#1F000000</color>
+    <color name="launcher_background">#2196F3</color>
 </resources>

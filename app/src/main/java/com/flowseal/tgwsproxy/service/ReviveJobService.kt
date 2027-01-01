@@ -44,9 +44,18 @@ class ReviveJobService : JobService() {
 
         /** Starts the proxy again if nobody has stopped it. False if Android is against it. */
         fun revive(context: Context): Boolean {
-            if (!Settings.get(context).wasRunning || ProxyController.get(context).alive) return true
-            Logger.w("The proxy was gone, bringing it back")
-            return ProxyService.restore(context)
+            val settings = Settings.get(context)
+            if (ProxyController.get(context).alive) return true
+            return when {
+                settings.wasRunning -> {
+                    Logger.i("The proxy is gone, bringing it back")
+                    ProxyService.restore(context)
+                }
+
+                // It could not start the last time.
+                settings.autoOn -> ProxyService.waitForTelegram(context)
+                else -> true
+            }
         }
 
         /** The proxy cannot come back without the user. Says so once. */

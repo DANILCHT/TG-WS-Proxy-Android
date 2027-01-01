@@ -170,9 +170,9 @@
     <!-- Together with Telegram -->
     <string name="section_telegram">Together with Telegram</string>
     <string name="field_auto_on">Turn on when I open Telegram</string>
-    <string name="help_auto_on">The proxy waits with only its port open and turns on as soon as Telegram shows up on the screen. Waiting costs next to no battery, but a notification stays in the shade: without it Android would close the app. The proxy has to be added and enabled in Telegram itself.</string>
+    <string name="help_auto_on">The proxy waits in the background and turns on as soon as Telegram shows up on the screen. Waiting costs next to no battery. The notification stays in the shade: without it Android would close the app. In Telegram itself the proxy has to be enabled.</string>
     <string name="field_auto_off">Turn off when I leave Telegram</string>
-    <string name="help_auto_off">Calls, music and file transfers are not interrupted. While the proxy is off, Telegram neither receives nor sends anything through it; ordinary push notifications still arrive.</string>
+    <string name="help_auto_off">Calls, music and file transfers are not interrupted. While the proxy is off, Telegram gets no messages through it; push notifications arrive as usual.</string>
     <string name="field_auto_off_delay">Turn off after</string>
     <string name="delay_none">at once</string>
     <string name="delay_15s">15 s</string>

@@ -444,11 +444,18 @@ class MainActivity : AppCompatActivity() {
         if (!save()) return
         WindowCompat.getInsetsController(window, binding.root).hide(WindowInsetsCompat.Type.ime())
         when {
-            !proxy.alive -> say(getString(R.string.msg_saved))
-            !ProxyService.restart(this) -> say(getString(R.string.error_background))
+            !proxy.alive && !settings.autoOn -> say(getString(R.string.msg_saved))
+            !useSettings() -> say(getString(R.string.error_background))
             settings.values.toProxyConfig().linkForThisDevice() == before -> say(getString(R.string.msg_saved_restart))
             else -> say(getString(R.string.msg_saved_link), R.string.action_open_telegram, ::openInTelegram)
         }
+    }
+
+    private fun useSettings(): Boolean = if (proxy.alive) {
+        ProxyService.restart(this)
+    } else {
+        // The automatic start is on, so it has only failed to start so far.
+        ProxyService.waitForTelegram(this)
     }
 
     // -------------------------------------------------------------------- the proxy

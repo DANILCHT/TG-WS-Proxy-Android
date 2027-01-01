@@ -59,6 +59,9 @@ object Health {
     const val PING_AFTER_MS = 5_000L
     const val PONG_MS = 6_000L
 
+    /** While nobody waits for an answer, the phone may pass a spot without coverage first. */
+    const val IDLE_PONG_MS = 20_000L
+
     /** Uploads queue up in the socket buffers: on a slow uplink (10 KB/s) they need this much longer. */
     private fun transferMs(bytes: Long): Long = bytes / 10
 
@@ -73,7 +76,8 @@ object Health {
         if (s.midMessageMs > MID_MESSAGE_MS) return Verdict.Dead("stalled in the middle of a message")
 
         val slack = transferMs(s.unansweredBytes)
-        if (s.afterPingMs > PONG_MS + slack && (s.pingsWork || s.suspect)) {
+        val patience = if (s.unansweredMs > 0 || s.suspect) PONG_MS else IDLE_PONG_MS
+        if (s.afterPingMs > patience + slack && (s.pingsWork || s.suspect)) {
             return Verdict.Dead("no reaction to a ping")
         }
         if (!s.everAnswered && s.midMessageMs == 0L && s.waitingMs > FIRST_ANSWER_MS + slack) {

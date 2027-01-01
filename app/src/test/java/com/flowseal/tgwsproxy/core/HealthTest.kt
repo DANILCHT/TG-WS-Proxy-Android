@@ -40,6 +40,15 @@ class HealthTest {
     }
 
     @Test
+    fun anIdleConnectionMayTakeLongerToAnswerAPing() {
+        // A ride in an elevator does not have to cost a connection that nobody waits for.
+        assertTrue(fine(Health.Signals(afterPingMs = 12_000, pingsWork = true)))
+        assertTrue(dead(Health.Signals(afterPingMs = 20_500, pingsWork = true)))
+        // As soon as Telegram asks for something it has to work.
+        assertTrue(dead(Health.Signals(unansweredMs = 1, afterPingMs = 12_000, pingsWork = true)))
+    }
+
+    @Test
     fun aServerThatIgnoresPingsIsNotBlamedForIt() {
         assertTrue(fine(Health.Signals(unansweredMs = 20_000, afterPingMs = 14_000, pingsWork = false)))
         // Unless the network has changed: then silence is what a dead connection sounds like.

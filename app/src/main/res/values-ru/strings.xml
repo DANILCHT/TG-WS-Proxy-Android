@@ -169,9 +169,9 @@
     <!-- Together with Telegram -->
     <string name="section_telegram">Вместе с Telegram</string>
     <string name="field_auto_on">Включать, когда открываю Telegram</string>
-    <string name="help_auto_on">Прокси ждёт с открытым портом и включается, как только Telegram появится на экране. Ожидание почти не расходует заряд, но в шторке остаётся уведомление: без него Android закроет приложение. В самом Telegram прокси должен быть добавлен и включён.</string>
+    <string name="help_auto_on">Прокси ждёт в фоне и включается, как только Telegram появится на экране. Ожидание почти не тратит заряд. Уведомление в шторке остаётся: без него Android закроет приложение. В самом Telegram прокси должен быть включён.</string>
     <string name="field_auto_off">Выключать, когда выхожу из Telegram</string>
-    <string name="help_auto_off">Звонки, музыка и передача файлов не прерываются. Пока прокси выключен, Telegram ничего не получает и не отправляет через него; обычные push-уведомления приходят как раньше.</string>
+    <string name="help_auto_off">Звонки, музыка и передача файлов не прерываются. Пока прокси выключен, Telegram не получает через него сообщения; push-уведомления приходят как обычно.</string>
     <string name="field_auto_off_delay">Выключать через</string>
     <string name="delay_none">сразу</string>
     <string name="delay_15s">15 с</string>
