@@ -54,7 +54,13 @@ object Diagnostics {
         val cfTlsOk: Boolean = false,
     )
 
-    fun run(cfg: ProxyConfig, russian: Boolean = false): Report {
+    /** [proxyOn]: the proxy has already set up TLS and the VPN bypass according to [cfg]. */
+    fun run(cfg: ProxyConfig, proxyOn: Boolean, russian: Boolean = false): Report {
+        if (!proxyOn) {
+            NetworkBinder.configure(cfg.bypassVpn)
+            cfg.applyMobileProfile(NetworkBinder.isCellular())
+            Tls.configure(cfg)
+        }
         val checks = ArrayList<Check>()
         checks.add(
             Check(

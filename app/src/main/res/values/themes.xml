@@ -45,4 +45,19 @@
         <item name="android:layout_marginTop">2dp</item>
         <item name="android:lineSpacingExtra">1dp</item>
     </style>
+
+    <!-- Something the user should do for a feature to work. -->
+    <style name="Widget.TgWsProxy.Warning" parent="Widget.TgWsProxy.Help">
+        <item name="android:textColor">@color/status_wait</item>
+    </style>
+
+    <!-- One of the choices of the switch-off delay; four have to fit in a row. -->
+    <style name="Widget.TgWsProxy.DelayButton" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:minWidth">0dp</item>
+    </style>
 </resources>

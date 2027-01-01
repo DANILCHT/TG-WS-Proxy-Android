@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
 import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
 
 /** An engine that waits for Telegram and goes back to waiting when it is done. */
 class EngineStandbyTest {
@@ -34,11 +35,30 @@ class EngineStandbyTest {
         poolSize = pool
     }
 
-    private fun start(cfg: ProxyConfig, active: Boolean = true, owner: ProxyEngine.Owner = object : ProxyEngine.Owner {}) =
-        ProxyEngine(cfg, owner).also {
-            engines.add(it)
-            it.start(active)
+    private fun start(
+        cfg: ProxyConfig,
+        active: Boolean = true,
+        holdMs: Long = 5_000,
+        owner: ProxyEngine.Owner = object : ProxyEngine.Owner {},
+    ) = ProxyEngine(cfg, owner, holdMs).also {
+        engines.add(it)
+        it.start(active)
+    }
+
+    /** Lets a connection wake the proxy only while [open] is on. */
+    private class Doorkeeper : ProxyEngine.Owner {
+        @Volatile
+        var open = false
+        val arrivals = AtomicInteger()
+        val questions = AtomicInteger()
+
+        override fun admit(fromThisDevice: Boolean, arrival: Boolean): Boolean {
+            assertTrue(fromThisDevice)
+            questions.incrementAndGet()
+            if (arrival) arrivals.incrementAndGet()
+            return open
         }
+    }
 
     private fun client(cfg: ProxyConfig) = FakeTelegram(cfg.port, cfg.secret).also { clients.add(it) }
 
@@ -56,29 +76,62 @@ class EngineStandbyTest {
 
     @Test
     fun theOwnerDecidesWhoWakesTheProxy() {
-        val asked = java.util.concurrent.atomic.AtomicInteger()
-        var open = false
+        val door = Doorkeeper()
         val cfg = config()
-        val engine = start(
-            cfg, active = false,
-            owner = object : ProxyEngine.Owner {
-                override fun admit(fromThisDevice: Boolean): Boolean {
-                    assertTrue(fromThisDevice)
-                    asked.incrementAndGet()
-                    return open
-                }
-            },
-        )
-        assertTrue(client(cfg).closedWithin(2_000))
-        assertEquals(1, asked.get())
+        val engine = start(cfg, active = false, holdMs = 700, owner = door)
+        assertTrue(client(cfg).closedWithin(3_000))
+        assertEquals(1, door.arrivals.get())
         assertEquals(ProxyEngine.Mode.STANDBY, engine.mode)
         assertEquals(0, relay.requests.size)
         assertEquals(0, Stats.connectionsActive.get())
 
-        open = true
+        door.open = true
         assertTrue(client(cfg).ping())
+        val asked = door.questions.get()
         assertTrue(client(cfg).ping())
-        assertEquals("asked although it was awake", 2, asked.get())
+        assertEquals("asked although it was awake", asked, door.questions.get())
+    }
+
+    /** Telegram starts to connect a moment before it shows up on the screen. */
+    @Test
+    fun aWaitingConnectionIsServedAsSoonAsTheOwnerAgrees() {
+        val door = Doorkeeper()
+        val cfg = config()
+        val engine = start(cfg, active = false, holdMs = 20_000, owner = door)
+        val tg = client(cfg)
+        assertTrue(eventually { door.arrivals.get() == 1 })
+        assertEquals(ProxyEngine.Mode.STANDBY, engine.mode)
+
+        door.open = true
+        assertTrue("the waiting connection was forgotten", tg.ping())
+        assertEquals(1, door.arrivals.get())
+    }
+
+    @Test
+    fun aWaitingConnectionIsServedWhenSomethingElseWakesTheProxy() {
+        val door = Doorkeeper()
+        val cfg = config()
+        val engine = start(cfg, active = false, holdMs = 20_000, owner = door)
+        val tg = client(cfg)
+        // By then the pause between the questions is so long that it would be noticed.
+        assertTrue(eventually(8_000) { door.questions.get() >= 6 })
+
+        val started = System.nanoTime()
+        assertTrue(engine.resume())
+        assertTrue(tg.ping())
+        val ms = (System.nanoTime() - started) / 1_000_000
+        assertTrue("took $ms ms", ms < 1_000)
+    }
+
+    @Test
+    fun stopHangsUpOnWaitingConnections() {
+        val door = Doorkeeper()
+        val cfg = config()
+        val engine = start(cfg, active = false, holdMs = 20_000, owner = door)
+        val tg = client(cfg)
+        assertTrue(eventually { door.arrivals.get() == 1 })
+        engine.stop()
+        assertTrue(tg.closedWithin(2_000))
     }
 
     @Test

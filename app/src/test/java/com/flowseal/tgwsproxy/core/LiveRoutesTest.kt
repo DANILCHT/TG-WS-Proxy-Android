@@ -2,7 +2,7 @@ package com.flowseal.tgwsproxy.core
 
 import com.flowseal.tgwsproxy.net.RawWebSocket
 import com.flowseal.tgwsproxy.net.Tls
-import org.junit.AfterClass
+import org.junit.After
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -25,27 +25,27 @@ class LiveRoutesTest {
     companion object {
         private val live = System.getenv("TGWS_LIVE") == "1"
         private val worker = System.getenv("TGWS_LIVE_WORKER").orEmpty().trim()
-        private val log = StringBuffer()
-        private val listener: (String) -> Unit = { line -> println(line); log.append(line).append('\n') }
 
         @BeforeClass
         @JvmStatic
         fun setUp() {
             if (!live) return
             Logger.verbose = true
-            Logger.addListener(listener)
             // The JDK's default HostnameVerifier rejects everything (Android's
             // does the real check), so certificate checks are off on the JVM.
             Tls.configure(ProxyConfig().apply { verifyTls = false; fragmentClientHello = true })
             Balancer.updateDomainsList(ProxyConfig.CFPROXY_DEFAULT_DOMAINS)
         }
-
-        @AfterClass
-        @JvmStatic
-        fun tearDown() {
-            Logger.removeListener(listener)
-        }
     }
+
+    @After
+    fun printLog() {
+        if (!live) return
+        Logger.snapshot().forEach(::println)
+        Logger.clear()
+    }
+
+    private fun logged(text: String) = Logger.snapshot().any { text in it }
 
     private fun cfConnect(base: String, dc: Int, tls: Boolean): RawWebSocket {
         val host = "kws$dc.$base"
@@ -78,7 +78,6 @@ class LiveRoutesTest {
     @Test
     fun directWebSocketWithSplitClientHello() {
         assumeTrue(live)
-        log.setLength(0)
         val ws = RawWebSocket.connect(
             host = "149.154.167.220", domain = "kws2.web.telegram.org", timeoutMs = 8_000,
             splitFirstPacket = true,
@@ -88,14 +87,13 @@ class LiveRoutesTest {
         } finally {
             ws.abort()
         }
-        assertTrue("ClientHello was not split", log.contains("ClientHello split at"))
+        assertTrue("ClientHello was not split", logged("ClientHello split at"))
     }
 
     /** A split plain HTTP request got flows frozen by Russian DPI: it must go out whole. */
     @Test
     fun plainHttpUpgradeIsNeverSplit() {
         assumeTrue(live)
-        log.setLength(0)
         var answered = 0
         for (base in ProxyConfig.CFPROXY_DEFAULT_DOMAINS.take(3)) {
             val r = runCatching {
@@ -113,7 +111,7 @@ class LiveRoutesTest {
             if (r == null) answered++
         }
         assertTrue("no CF domain answered over HTTP", answered > 0)
-        assertTrue("plain HTTP request was split", !log.contains("split"))
+        assertTrue("plain HTTP request was split", !logged("split"))
     }
 
     // ------------------------------------------------------------ full engine

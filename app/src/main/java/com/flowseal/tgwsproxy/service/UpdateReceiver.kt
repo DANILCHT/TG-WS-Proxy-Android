@@ -44,7 +44,11 @@ class UpdateReceiver : BroadcastReceiver() {
                 UpdateInstaller.clearCache(context)
             }
 
-            PackageInstaller.STATUS_FAILURE_ABORTED -> Logger.i("Update $version cancelled")
+            PackageInstaller.STATUS_FAILURE_ABORTED -> {
+                Logger.i("Update $version cancelled")
+                UpdateManager.cancelNotification(context)
+                UpdateInstaller.clearCache(context)
+            }
 
             else -> {
                 Logger.w("Update $version failed: status=$status ${message.orEmpty()}")

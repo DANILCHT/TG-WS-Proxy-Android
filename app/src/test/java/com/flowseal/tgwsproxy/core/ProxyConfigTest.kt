@@ -1,6 +1,7 @@
 package com.flowseal.tgwsproxy.core
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -149,5 +150,39 @@ class ProxyConfigTest {
     fun hexRoundTrip() {
         val bytes = Crypto.randomBytes(16)
         assertTrue(Const.fromHex(Const.toHex(bytes)).contentEquals(bytes))
+    }
+
+    @Test
+    fun domainsAreTakenTheWayPeoplePasteThem() {
+        assertEquals("example.com", ProxyConfig.cleanDomain(" https://Example.com/path?x=1 "))
+        assertEquals("example.com", ProxyConfig.cleanDomain("example.com/"))
+        assertEquals("xn--e1afmkfd.xn--p1ai", ProxyConfig.cleanDomain("пример.рф"))
+        assertEquals("", ProxyConfig.cleanDomain("  "))
+        assertTrue(ProxyConfig.isValidDomain(ProxyConfig.cleanDomain("пример.рф")))
+        assertFalse(ProxyConfig.isValidDomain("пример.рф"))
+        assertFalse(ProxyConfig.isValidDomain(ProxyConfig.cleanDomain("not a domain")))
+    }
+
+    @Test
+    fun linksForTelegram() {
+        val cfg = ProxyConfig().apply {
+            port = 1443
+            secret = "00112233445566778899aabbccddeeff"
+        }
+        val plain = "tg://proxy?server=127.0.0.1&port=1443&secret=dd00112233445566778899aabbccddeeff"
+        assertEquals(plain, cfg.linkForThisDevice())
+        assertEquals(plain, cfg.linkForOthers())
+
+        // Open to the local network: this phone keeps an address that never changes.
+        cfg.host = ProxyConfig.ANY_HOST
+        assertEquals(plain, cfg.linkForThisDevice())
+        assertFalse(cfg.linkForOthers().contains("0.0.0.0"))
+
+        cfg.host = "192.168.1.5"
+        cfg.fakeTlsDomain = "vk.com"
+        assertEquals(
+            "tg://proxy?server=192.168.1.5&port=1443&secret=ee00112233445566778899aabbccddeeff766b2e636f6d",
+            cfg.linkForThisDevice(),
+        )
     }
 }

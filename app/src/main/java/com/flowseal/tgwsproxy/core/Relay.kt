@@ -129,7 +129,7 @@ class RelayEndpoint(
         ): RelayEndpoint? {
             if (authority.isEmpty() || authority.contains('@')) return null
             val colon = authority.lastIndexOf(':')
-            val host = (if (colon >= 0) authority.substring(0, colon) else authority).lowercase()
+            val host = ProxyConfig.cleanDomain(if (colon >= 0) authority.substring(0, colon) else authority)
             val port = if (colon >= 0) {
                 authority.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             } else {
@@ -147,10 +147,10 @@ class RelayEndpoint(
                 if (pair.isEmpty()) continue
                 val eq = pair.indexOf('=')
                 val k = (if (eq >= 0) pair.substring(0, eq) else pair).lowercase()
-                val v = if (eq >= 0) java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") else ""
+                val v = if (eq >= 0) decode(pair.substring(eq + 1)) else ""
                 when (k) {
                     "ip", "addr" -> ip = v.takeIf { ProxyConfig.isIpv4(it) } ?: return null
-                    "sni" -> sni = v.lowercase().takeIf { ProxyConfig.isValidDomain(it) } ?: return null
+                    "sni" -> sni = ProxyConfig.cleanDomain(v).takeIf { ProxyConfig.isValidDomain(it) } ?: return null
                     "key", "token" -> key = v.takeIf { it.isNotEmpty() }
                     "verify", "insecure" -> {
                         val on = v !in setOf("0", "false", "no", "off")
@@ -174,6 +174,10 @@ class RelayEndpoint(
                 cloudflare = cloudflare,
             )
         }
+
+        /** A password may well contain a plus or a lone percent sign. */
+        private fun decode(value: String): String =
+            runCatching { java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
 
         fun parseList(entries: List<String>, defaultSecure: Boolean = true): List<RelayEndpoint> {
             val out = LinkedHashMap<String, RelayEndpoint>()

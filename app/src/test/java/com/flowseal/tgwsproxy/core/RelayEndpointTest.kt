@@ -117,4 +117,24 @@ class RelayEndpointTest {
         assertEquals(2, list.size)
         assertEquals(listOf("bad_host"), RelayEndpoint.invalidEntries(listOf("a.example.com bad_host")))
     }
+
+    /** A password is taken as it is written; only real escapes are resolved. */
+    @Test
+    fun theKeyMayContainPlusAndPercent() {
+        fun key(raw: String) = RelayEndpoint.parse("wss://relay.example.ru?key=$raw")?.key
+        assertEquals("a+b", key("a+b"))
+        assertEquals("100%", key("100%"))
+        assertEquals("a%zz", key("a%zz"))
+        assertEquals("a b&c", key("a%20b%26c"))
+
+        val path = RelayEndpoint.parse("wss://relay.example.ru?key=a+b%")!!.requestPath("149.154.167.51", 2)
+        assertTrue(path, path.endsWith("&key=a%2Bb%25"))
+    }
+
+    @Test
+    fun aHostInCapitalsIsTheSameHost() {
+        val a = RelayEndpoint.parse("WSS://Relay.Example.RU/apiws")!!
+        assertEquals(RelayEndpoint.parse("wss://relay.example.ru/apiws"), a)
+        assertEquals("relay.example.ru", a.host)
+    }
 }

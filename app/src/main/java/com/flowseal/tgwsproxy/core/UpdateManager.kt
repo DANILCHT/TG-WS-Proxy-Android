@@ -6,8 +6,10 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.flowseal.tgwsproxy.R
+import com.flowseal.tgwsproxy.service.ProxyController
 import com.flowseal.tgwsproxy.ui.MainActivity
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -21,7 +23,13 @@ import java.util.concurrent.atomic.AtomicBoolean
 object UpdateManager {
 
     /** Background checks are spaced at least this far apart. */
-    const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+    private const val CHECK_INTERVAL_MS = 6 * 60 * 60 * 1000L
+
+    /** When GitHub could not be reached, or the moment was wrong for an installation. */
+    private const val RETRY_MS = 30 * 60 * 1000L
+
+    /** The same version is not offered more often than this. */
+    private const val REMIND_MS = 3 * 24 * 60 * 60 * 1000L
 
     const val EXTRA_SHOW_UPDATE = "show_update"
 
@@ -34,37 +42,66 @@ object UpdateManager {
         context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "?"
     }.getOrDefault("?")
 
+    /** True when [period] has passed since [at]; also when the clock was set back in between. */
+    fun hasPassed(at: Long, period: Long, now: Long = System.currentTimeMillis()): Boolean =
+        now - at !in 0 until period
+
+    fun isDue(s: Settings): Boolean = hasPassed(s.lastUpdateCheck, CHECK_INTERVAL_MS)
+
+    private fun comeBackIn(s: Settings, ms: Long) {
+        s.lastUpdateCheck = System.currentTimeMillis() - CHECK_INTERVAL_MS + ms
+    }
+
+    /** Asks GitHub; the next scheduled check is counted from here. Blocking. */
+    fun check(context: Context): UpdateChecker.Release? {
+        val s = Settings.get(context)
+        comeBackIn(s, CHECK_INTERVAL_MS)
+        val release = UpdateChecker.check(appVersion(context))
+        if (UpdateChecker.lastCheckFailed) comeBackIn(s, RETRY_MS)
+        return release
+    }
+
     /**
      * Runs one scheduled check on the calling (background) thread. Honours the
-     * settings, the rate limit and a skipped version; [force] skips the rate
-     * limit only.
+     * settings, the rate limit and a skipped version.
      */
-    fun runScheduled(context: Context, force: Boolean = false) {
+    fun runScheduled(context: Context) {
         val s = Settings.get(context)
-        if (!s.autoUpdateCheck) return
-        val now = System.currentTimeMillis()
-        if (!force && now - s.lastUpdateCheck < CHECK_INTERVAL_MS) return
+        if (!s.autoUpdateCheck || !isDue(s)) return
         if (!busy.compareAndSet(false, true)) return
         try {
-            s.lastUpdateCheck = now
-            val current = appVersion(context)
-            val release = UpdateChecker.check(current) ?: return
-            if (UpdateChecker.normalize(release.version) == s.skippedUpdate) return
-            Logger.i("Update available: ${release.version} (installed $current)")
+            val release = check(context) ?: return
+            val version = UpdateChecker.normalize(release.version)
+            if (version == s.skippedUpdate) return
+            Logger.i("Update available: $version (installed ${appVersion(context)})")
+            if (version == s.offeredUpdate && !hasPassed(s.offeredUpdateAt, REMIND_MS)) return
 
-            if (s.autoInstallUpdates) {
+            if (s.autoInstallUpdates && UpdateInstaller.canInstall(context)) {
+                if (telegramInUse(context)) {
+                    // The installation restarts the app, and the proxy with it.
+                    Logger.i("Telegram is in use, the update has to wait")
+                    comeBackIn(s, RETRY_MS)
+                    return
+                }
                 try {
                     installRelease(context, release)
                 } catch (e: Exception) {
-                    Logger.w("Automatic update to ${release.version} failed: $e")
-                    notifyAvailable(context, release.version)
+                    Logger.w("Automatic update to $version failed: $e")
+                    notifyAvailable(context, version)
                 }
             } else {
-                notifyAvailable(context, release.version)
+                notifyAvailable(context, version)
             }
+            s.updateOffered(version, System.currentTimeMillis())
         } finally {
             busy.set(false)
         }
+    }
+
+    private fun telegramInUse(context: Context): Boolean {
+        val connections = ProxyController.get(context).engine?.sessionCount ?: 0
+        val power = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return connections > 0 && power.isInteractive
     }
 
     /** Download, verify, install. Blocking; call off the main thread. */

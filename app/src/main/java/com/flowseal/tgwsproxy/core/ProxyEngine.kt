@@ -32,6 +32,8 @@ import java.util.concurrent.TimeUnit
 class ProxyEngine(
     val config: ProxyConfig,
     private val owner: Owner = object : Owner {},
+    /** How long a connection that may not wake the proxy is kept waiting. */
+    private val holdMs: Long = HOLD_MS,
 ) {
 
     companion object {
@@ -47,6 +49,16 @@ class ProxyEngine(
 
         /** How long [stop] waits for the sessions to end. */
         private const val STOP_WAIT_MS = 1_500L
+
+        /**
+         * In the background Telegram tries again 4 s after its connection was
+         * closed, but waits half a minute for an answer, so keeping it waiting
+         * is what costs the least. It also covers the time Telegram needs to
+         * show up on the screen after it has started to connect.
+         */
+        private const val HOLD_MS = 28_000L
+        private const val ASK_AGAIN_MS = 300L
+        private const val ASK_AGAIN_MAX_MS = 5_000L
     }
 
     enum class Mode { STOPPED, STANDBY, ACTIVE }
@@ -55,9 +67,10 @@ class ProxyEngine(
     interface Owner {
         /**
          * In standby a client with the right secret turned up. True wakes the
-         * proxy for it. May take a few seconds to decide.
+         * proxy for it. Otherwise the client has to wait and the question is
+         * repeated from time to time, then with [arrival] off.
          */
-        fun admit(fromThisDevice: Boolean): Boolean = true
+        fun admit(fromThisDevice: Boolean, arrival: Boolean): Boolean = true
 
         /** [mode] has changed. */
         fun onModeChanged() {}
@@ -95,6 +108,9 @@ class ProxyEngine(
     /** Sockets of every connected client, so that [stop] can close them. */
     private val clients: MutableSet<Socket> =
         java.util.Collections.newSetFromMap(ConcurrentHashMap<Socket, Boolean>())
+
+    /** Notified when the proxy leaves the standby, see [admitted]. */
+    private val standbyOver = Object()
 
     /** Serializes the mode changes. */
     private val lifecycle = Any()
@@ -191,6 +207,7 @@ class ProxyEngine(
             runCatching { serverSocket?.close() }
             serverSocket = null
             acceptThread?.interrupt()
+            synchronized(standbyOver) { standbyOver.notifyAll() }
             if (wasActive) deactivate("proxy stopped")
             closeClients()
             sessions.shutdown()
@@ -240,6 +257,7 @@ class ProxyEngine(
 
         sessions.reopen()
         mode = Mode.ACTIVE
+        synchronized(standbyOver) { standbyOver.notifyAll() }
         houseKeeper = Thread({ houseKeepingLoop() }, "tg-ws-housekeeping").apply {
             isDaemon = true
             start()
@@ -307,26 +325,7 @@ class ProxyEngine(
         }
     }
 
-    // -------------------------------------------------------------------- links
-
-    fun ddLink(): String {
-        val linkHost = linkHost(config.host)
-        return "tg://proxy?server=$linkHost&port=${config.port}&secret=dd${config.secret}"
-    }
-
-    fun eeLink(): String? {
-        val ftls = config.fakeTlsDomain
-        if (ftls.isEmpty()) return null
-        val linkHost = linkHost(config.host)
-        val domainHex = Const.toHex(ftls.toByteArray(Charsets.US_ASCII))
-        return "tg://proxy?server=$linkHost&port=${config.port}" +
-            "&secret=ee${config.secret}$domainHex"
-    }
-
-    fun tgLink(): String = eeLink() ?: ddLink()
-
-    private fun linkHost(host: String): String =
-        if (host != "0.0.0.0") host else LanAddress.find() ?: "127.0.0.1"
+    // ---------------------------------------------------------- listening socket
 
     private fun bind(): ServerSocket {
         val server = ServerSocket()
@@ -689,11 +688,26 @@ class ProxyEngine(
         }
     }
 
-    /** In standby the first client with the right secret wakes the proxy, if the owner agrees. */
-    private fun admitted(fromThisDevice: Boolean): Boolean = when (mode) {
-        Mode.ACTIVE -> true
-        Mode.STOPPED -> false
-        Mode.STANDBY -> owner.admit(fromThisDevice) && resume()
+    /**
+     * In standby the first client with the right secret wakes the proxy, if the
+     * owner agrees. One that may not do so waits: for the owner to change its
+     * mind, or for somebody else to wake the proxy.
+     */
+    private fun admitted(fromThisDevice: Boolean): Boolean {
+        val deadline = System.nanoTime() + holdMs * 1_000_000
+        var pause = ASK_AGAIN_MS
+        var arrival = true
+        while (mode == Mode.STANDBY) {
+            if (owner.admit(fromThisDevice, arrival)) return resume()
+            arrival = false
+            val left = (deadline - System.nanoTime()) / 1_000_000
+            if (left <= 0) return false
+            synchronized(standbyOver) {
+                if (mode == Mode.STANDBY) standbyOver.wait(minOf(pause, left))
+            }
+            pause = minOf(pause * 3 / 2, ASK_AGAIN_MAX_MS)
+        }
+        return mode == Mode.ACTIVE
     }
 
     /** Also true when Telegram on this phone uses the phone's own address in the local network. */

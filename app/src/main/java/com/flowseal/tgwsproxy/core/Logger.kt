@@ -41,15 +41,19 @@ object Logger {
     var verbose: Boolean = false
 
     private val lines = ArrayDeque<String>()
-    private val listeners = mutableListOf<(String) -> Unit>()
 
-    fun addListener(l: (String) -> Unit) = synchronized(listeners) { listeners.add(l) }
-
-    fun removeListener(l: (String) -> Unit) = synchronized(listeners) { listeners.remove(l) }
+    /** Grows with every change, so that a screen can see whether there is something new. */
+    @Volatile
+    var version = 0L
+        private set
 
     fun snapshot(): List<String> = synchronized(lines) { lines.toList() }
 
-    fun clear() = synchronized(lines) { lines.clear() }
+    fun clear() = synchronized(lines) {
+        lines.clear()
+        version++
+        Unit
+    }
 
     fun d(msg: String) {
         if (!verbose) return
@@ -79,8 +83,7 @@ object Logger {
         synchronized(lines) {
             lines.addLast(line)
             while (lines.size > MAX_LINES) lines.removeFirst()
+            version++
         }
-        val snap = synchronized(listeners) { listeners.toList() }
-        for (l in snap) runCatching { l(line) }
     }
 }

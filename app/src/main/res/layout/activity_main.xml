@@ -16,8 +16,8 @@
             android:id="@+id/toolbar"
             android:layout_width="match_parent"
             android:layout_height="?attr/actionBarSize"
-            android:title="@string/app_name"
-            app:menu="@menu/main" />
+            app:menu="@menu/main"
+            app:title="@string/app_name" />
     </com.google.android.material.appbar.AppBarLayout>
 
     <androidx.core.widget.NestedScrollView
@@ -224,6 +224,163 @@
                             android:layout_height="wrap_content"
                             android:text="@string/stat_route"
                             android:textAppearance="?attr/textAppearanceCaption" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
+
+            <!-- ====================== together with Telegram ===================== -->
+            <com.google.android.material.card.MaterialCardView
+                style="@style/Widget.TgWsProxy.SectionCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/section_telegram"
+                        android:textAppearance="?attr/textAppearanceSubtitle1"
+                        android:textStyle="bold" />
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/autoOnSwitch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="4dp"
+                        android:text="@string/field_auto_on" />
+
+                    <TextView
+                        style="@style/Widget.TgWsProxy.Help"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/help_auto_on" />
+
+                    <com.google.android.material.switchmaterial.SwitchMaterial
+                        android:id="@+id/autoOffSwitch"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="8dp"
+                        android:text="@string/field_auto_off" />
+
+                    <TextView
+                        style="@style/Widget.TgWsProxy.Help"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/help_auto_off" />
+
+                    <LinearLayout
+                        android:id="@+id/autoOffDelayBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/field_auto_off_delay"
+                            android:textAppearance="?attr/textAppearanceBody2" />
+
+                        <com.google.android.material.button.MaterialButtonToggleGroup
+                            android:id="@+id/autoOffDelayGroup"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            app:selectionRequired="true"
+                            app:singleSelection="true">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/delayNone"
+                                style="@style/Widget.TgWsProxy.DelayButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/delay_none" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/delay15s"
+                                style="@style/Widget.TgWsProxy.DelayButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/delay_15s" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/delay1m"
+                                style="@style/Widget.TgWsProxy.DelayButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/delay_1m" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/delay5m"
+                                style="@style/Widget.TgWsProxy.DelayButton"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/delay_5m" />
+                        </com.google.android.material.button.MaterialButtonToggleGroup>
+
+                        <TextView
+                            android:id="@+id/autoOffOnlyHint"
+                            style="@style/Widget.TgWsProxy.Help"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/hint_auto_off_only" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/usageAccessBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/Widget.TgWsProxy.Warning"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/usage_access_missing" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/usageAccessButton"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/action_grant_access"
+                            app:cornerRadius="14dp" />
+                    </LinearLayout>
+
+                    <LinearLayout
+                        android:id="@+id/batteryBox"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            style="@style/Widget.TgWsProxy.Warning"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/battery_restricted" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/batteryButton"
+                            style="@style/Widget.MaterialComponents.Button.OutlinedButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/action_allow_background"
+                            app:cornerRadius="14dp" />
                     </LinearLayout>
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
@@ -953,6 +1110,33 @@
                             android:text="@string/help_autostart" />
 
                         <com.google.android.material.switchmaterial.SwitchMaterial
+                            android:id="@+id/keepAwakeSwitch"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/field_keep_awake" />
+
+                        <TextView
+                            style="@style/Widget.TgWsProxy.Help"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/help_keep_awake" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/backgroundButton"
+                            style="@style/Widget.MaterialComponents.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/action_allow_background" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/addTileButton"
+                            style="@style/Widget.MaterialComponents.Button.TextButton"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/action_add_tile" />
+
+                        <com.google.android.material.switchmaterial.SwitchMaterial
                             android:id="@+id/verifyTlsSwitch"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
@@ -1094,14 +1278,6 @@
                 </LinearLayout>
             </com.google.android.material.card.MaterialCardView>
 
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/saveButton"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="12dp"
-                android:text="@string/action_save"
-                app:cornerRadius="14dp" />
-
             <!-- =============================== logs ============================== -->
             <com.google.android.material.card.MaterialCardView
                 style="@style/Widget.TgWsProxy.SectionCard"
@@ -1169,7 +1345,7 @@
                             app:cardElevation="0dp"
                             app:strokeWidth="1dp">
 
-                            <ScrollView
+                            <androidx.core.widget.NestedScrollView
                                 android:id="@+id/logScroll"
                                 android:layout_width="match_parent"
                                 android:layout_height="match_parent"
@@ -1182,7 +1358,7 @@
                                     android:fontFamily="monospace"
                                     android:textIsSelectable="true"
                                     android:textSize="11sp" />
-                            </ScrollView>
+                            </androidx.core.widget.NestedScrollView>
                         </com.google.android.material.card.MaterialCardView>
 
                         <LinearLayout
@@ -1211,4 +1387,48 @@
             </com.google.android.material.card.MaterialCardView>
         </LinearLayout>
     </androidx.core.widget.NestedScrollView>
+
+    <!-- Shown while the form differs from the saved settings. -->
+    <com.google.android.material.card.MaterialCardView
+        android:id="@+id/saveBar"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom"
+        android:layout_margin="12dp"
+        android:visibility="gone"
+        app:cardCornerRadius="16dp"
+        app:cardElevation="8dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="16dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="8dp"
+            android:paddingBottom="6dp">
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:text="@string/msg_unsaved"
+                android:textAppearance="?attr/textAppearanceBody2" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/discardButton"
+                style="@style/Widget.MaterialComponents.Button.TextButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/action_discard" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/saveButton"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/action_save"
+                app:cornerRadius="14dp" />
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
 </androidx.coordinatorlayout.widget.CoordinatorLayout>
