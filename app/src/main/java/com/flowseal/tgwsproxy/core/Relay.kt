@@ -3,7 +3,6 @@ package com.flowseal.tgwsproxy.core
 import com.flowseal.tgwsproxy.net.RawWebSocket
 import com.flowseal.tgwsproxy.net.Tls
 import com.flowseal.tgwsproxy.net.WsHandshakeError
-import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 
@@ -231,11 +230,9 @@ class RelayPool(private val executor: ExecutorService) {
         const val PER_DC_LIMIT = 2
     }
 
-    private class Entry(val ws: RawWebSocket, val createdAt: Long, val endpoint: RelayEndpoint)
-
     class Pooled(val ws: RawWebSocket, val endpoint: RelayEndpoint)
 
-    private val idle = ConcurrentHashMap<Int, ArrayDeque<Entry>>()
+    private val idle = IdleSockets<Int, Pooled>(WS_POOL_MAX_AGE_MS, executor) { it.ws }
     private val refilling: MutableSet<Int> =
         java.util.Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
 
@@ -259,28 +256,15 @@ class RelayPool(private val executor: ExecutorService) {
     }
 
     fun get(dc: Int, dst: String, endpoints: List<RelayEndpoint>): Pooled? {
-        val now = System.currentTimeMillis()
-        val bucket = idle.getOrPut(dc) { ArrayDeque() }
-
-        while (true) {
-            val e = synchronized(bucket) { bucket.pollFirst() } ?: break
-            val age = now - e.createdAt
-            if (age > WS_POOL_MAX_AGE_MS || e.ws.isBroken) {
-                runCatching { executor.execute { runCatching { e.ws.close() } } }
-                continue
-            }
+        val hit = idle.take(dc)
+        if (hit != null) {
             Stats.cfPoolHits.incrementAndGet()
-            Logger.d(
-                "Relay pool hit DC$dc via ${e.endpoint} " +
-                    "(age=${age / 1000.0}s, left=${synchronized(bucket) { bucket.size }})"
-            )
-            scheduleRefill(dc, dst, endpoints)
-            return Pooled(e.ws, e.endpoint)
+            Logger.d("Relay pool hit DC$dc via ${hit.value.endpoint} (age=${hit.ageMs / 1000.0}s, left=${hit.left})")
+        } else {
+            Stats.cfPoolMisses.incrementAndGet()
         }
-
-        Stats.cfPoolMisses.incrementAndGet()
         scheduleRefill(dc, dst, endpoints)
-        return null
+        return hit?.value
     }
 
     /** Keeps a warm connection for [dc]; called once the relay route wins. */
@@ -297,24 +281,16 @@ class RelayPool(private val executor: ExecutorService) {
 
     private fun refill(dc: Int, dst: String, endpoints: List<RelayEndpoint>) {
         try {
-            if (stopped) return
-            val bucket = idle.getOrPut(dc) { ArrayDeque() }
-            val targetSize = minOf(config.poolSize, PER_DC_LIMIT)
-            val needed = targetSize - synchronized(bucket) { bucket.size }
-            if (needed <= 0) return
-
-            for (i in 0 until needed) {
-                if (stopped) break
+            val ticket = idle.ticket()
+            val limit = minOf(config.poolSize, PER_DC_LIMIT)
+            while (!stopped && idle.ticket() == ticket && idle.size(dc) < limit) {
                 val connected = connectOne(endpoints, dst, dc) ?: break
-                if (stopped) {
+                if (stopped || !idle.put(dc, connected, ticket, limit)) {
                     connected.ws.abort()
-                    break
-                }
-                synchronized(bucket) {
-                    bucket.addLast(Entry(connected.ws, System.currentTimeMillis(), connected.endpoint))
+                    return
                 }
             }
-            Logger.d("Relay pool refilled DC$dc: ${synchronized(bucket) { bucket.size }} ready")
+            Logger.d("Relay pool refilled DC$dc: ${idle.size(dc)} ready")
         } finally {
             refilling.remove(dc)
         }
@@ -408,25 +384,24 @@ class RelayPool(private val executor: ExecutorService) {
         Logger.i("Relay pool warmup started for ${targets.size} DC(s)")
     }
 
+    /** Drops the idle connections to [dc]. */
+    fun discard(dc: Int) = idle.clear(dc)
+
+    /** Closes connections that have been idle for too long. They are replaced on demand. */
+    fun sweep() {
+        idle.expire()
+    }
+
     /** Drops idle connections, e.g. after a network change; keeps running. */
     fun flush() {
-        for ((_, bucket) in idle) {
-            synchronized(bucket) {
-                while (true) {
-                    val e = bucket.pollFirst() ?: break
-                    runCatching { e.ws.abort() }
-                }
-            }
-        }
+        idle.flush()
         failedUntil.clear()
         lastWin.clear()
     }
 
+    /** Closes everything and opens nothing more until [warmup]. Spent daily quotas are remembered. */
     fun reset() {
         stopped = true
         flush()
-        idle.clear()
-        refilling.clear()
-        exhaustedUntil.clear()
     }
 }

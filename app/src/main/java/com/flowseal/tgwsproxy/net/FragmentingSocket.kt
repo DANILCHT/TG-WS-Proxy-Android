@@ -2,14 +2,14 @@ package com.flowseal.tgwsproxy.net
 
 import com.flowseal.tgwsproxy.core.Logger
 import java.io.OutputStream
-import java.net.Socket
 
 /**
- * A [Socket] whose first write is split across two TCP segments.
+ * A socket whose first write is split across two TCP segments.
  *
  * `SSLSocketFactory.createSocket(underlying, ...)` writes the ClientHello to
  * `underlying.getOutputStream()`, so overriding that stream is the only seam
- * available for fragmenting the handshake without hand-rolling TLS.
+ * available for fragmenting the handshake without hand-rolling TLS. Android 8
+ * to 10 need [StreamOnlySocket] in between for that to be true.
  *
  * Only the very first write is touched; everything after it goes straight
  * through, so throughput is unaffected.
@@ -23,7 +23,7 @@ import java.net.Socket
  */
 class FragmentingSocket(
     private val delayMs: Long = 0L,
-) : Socket() {
+) : UpstreamSocket() {
 
     private var wrapped: OutputStream? = null
 

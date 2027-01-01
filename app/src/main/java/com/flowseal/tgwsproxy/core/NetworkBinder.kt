@@ -6,13 +6,16 @@ import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.os.Build
-import java.net.DatagramSocket
+import android.os.Handler
+import android.os.HandlerThread
+import com.flowseal.tgwsproxy.net.Dns
+import com.flowseal.tgwsproxy.net.UpstreamSocket
+import java.io.IOException
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.SocketTimeoutException
-import java.net.URL
-import java.net.URLConnection
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Keeps the proxy's own upstream sockets outside an active VPN tunnel.
@@ -29,6 +32,13 @@ object NetworkBinder {
 
     private const val CACHE_TTL_MS = 3_000L
 
+    /** Callbacks come in bursts; look at the result once they have settled. */
+    private const val SETTLE_MS = 800L
+
+    /** Addresses tried per connect, and the least time each of them gets. */
+    private const val MAX_ADDRESSES = 3
+    private const val MIN_SLICE_MS = 1_500L
+
     @Volatile
     private var appContext: Context? = null
 
@@ -36,18 +46,18 @@ object NetworkBinder {
     var enabled: Boolean = false
         private set
 
-    /**
-     * Cleared once a bound connect fails while an unbound one succeeds, which
-     * is what a lockdown VPN ("Block connections without VPN") looks like.
-     */
+    /** Cleared when the system refuses to bind, as a lockdown VPN does. */
     @Volatile
     private var bindingUsable = true
 
+    /** Until when the tunnel is used after all, see [pauseBypass]. */
     @Volatile
-    private var cached: Network? = null
+    private var pausedUntil = 0L
+
+    private class Choice(val network: Network?, val at: Long)
 
     @Volatile
-    private var cachedAt = 0L
+    private var choice: Choice? = null
 
     fun init(context: Context) {
         appContext = context.applicationContext
@@ -55,9 +65,13 @@ object NetworkBinder {
 
     fun configure(bypassVpn: Boolean) {
         enabled = bypassVpn
+        forget()
+    }
+
+    private fun forget() {
         bindingUsable = true
-        cached = null
-        cachedAt = 0L
+        pausedUntil = 0L
+        choice = null
     }
 
     /** Short status line for the startup banner. */
@@ -66,9 +80,23 @@ object NetworkBinder {
         val ctx = appContext ?: return "unavailable"
         val cm = connectivity(ctx) ?: return "unavailable"
         if (!vpnActive(cm)) return "armed (no VPN active)"
+        if (System.currentTimeMillis() < pausedUntil) return "paused, using the VPN"
         val net = pick() ?: return "no non-VPN network found"
         val caps = cm.getNetworkCapabilities(net)
         return "bypassing VPN via ${transportName(caps)}"
+    }
+
+    /** True while upstream sockets really are being kept out of a VPN. */
+    fun bypassing(): Boolean = pick() != null
+
+    /**
+     * Nothing works outside the tunnel: use it for a while. The point of the
+     * bypass is a faster Telegram, not one that is cut off.
+     */
+    fun pauseBypass(ms: Long) {
+        pausedUntil = System.currentTimeMillis() + ms
+        choice = null
+        Dns.clear()
     }
 
     /** Active transport: "wifi", "cellular", "ethernet", "vpn" or "unknown". */
@@ -76,7 +104,7 @@ object NetworkBinder {
         val ctx = appContext ?: return "unknown"
         val cm = connectivity(ctx) ?: return "unknown"
         if (Build.VERSION.SDK_INT >= 23) {
-            val net = runCatching { cm.activeNetwork }.getOrNull() ?: return "unknown"
+            val net = activeNetwork(cm) ?: return "unknown"
             val caps = cm.getNetworkCapabilities(net) ?: return "unknown"
             return transportId(caps, vpnFirst = true)
         }
@@ -103,11 +131,29 @@ object NetworkBinder {
 
     fun isCellular(): Boolean = activeTransport() == "cellular"
 
-    @Volatile
-    private var vpnSeen = false
+    /** False only when the system says there is no network. */
+    fun online(): Boolean {
+        val cm = connectivity(appContext ?: return true) ?: return true
+        return signature(cm) != null
+    }
+
+    /** Identifies the current network, null when there is none or it is unknown. */
+    fun current(): String? = appContext?.let { connectivity(it) }?.let { signature(it) }
+
+    /** Waits up to [ms] for a network; [giveUp] is asked every half a second. */
+    fun awaitOnline(ms: Long, giveUp: () -> Boolean = { false }): Boolean {
+        val deadline = System.nanoTime() + ms * 1_000_000
+        while (!online()) {
+            if (System.nanoTime() >= deadline || giveUp()) return false
+            Thread.sleep(500)
+        }
+        return true
+    }
+
+    private class VpnState(val up: Boolean, val at: Long)
 
     @Volatile
-    private var vpnSeenAt = 0L
+    private var vpnState: VpnState? = null
 
     /**
      * True when upstream sockets end up inside an active VPN tunnel (bypass
@@ -117,17 +163,18 @@ object NetworkBinder {
     fun insideVpn(): Boolean = runCatching {
         val ctx = appContext ?: return false
         val now = System.currentTimeMillis()
-        val up = if (now - vpnSeenAt < CACHE_TTL_MS) {
-            vpnSeen
+        val known = vpnState
+        val up = if (known != null && now - known.at in 0 until CACHE_TTL_MS) {
+            known.up
         } else {
             val cm = connectivity(ctx) ?: return false
-            vpnActive(cm).also {
-                vpnSeen = it
-                vpnSeenAt = now
-            }
+            vpnActive(cm).also { vpnState = VpnState(it, now) }
         }
         up && pick() == null
     }.getOrDefault(false)
+
+    /** The system does not let this app choose a network. */
+    private class BindRefused(cause: Exception) : IOException("binding refused: $cause", cause)
 
     /**
      * Connects a socket from [factory], binding it to a non-VPN network when
@@ -141,71 +188,89 @@ object NetworkBinder {
         timeoutMs: Int,
         factory: () -> Socket,
     ): Socket {
-        val net = pick()
-        if (net != null) {
+        val net = pick() ?: return connectVia(null, host, port, timeoutMs, factory)
+        return try {
+            connectVia(net, host, port, timeoutMs, factory)
+        } catch (e: BindRefused) {
+            if (bindingUsable) {
+                bindingUsable = false
+                choice = null
+                Dns.clear()
+                Logger.w("VPN bypass is off until the network changes: the system refused it (${e.cause})")
+            }
+            connectVia(null, host, port, timeoutMs, factory)
+        }
+    }
+
+    /** Tries the addresses of [host] one after another within [timeoutMs]. */
+    private fun connectVia(
+        net: Network?,
+        host: String,
+        port: Int,
+        timeoutMs: Int,
+        factory: () -> Socket,
+    ): Socket {
+        val addresses = resolve(net, host).take(MAX_ADDRESSES)
+        val deadline = System.nanoTime() + timeoutMs * 1_000_000L
+        var failure: Exception? = null
+        for ((i, address) in addresses.withIndex()) {
+            val left = (deadline - System.nanoTime()) / 1_000_000
+            if (left <= 0) break
+            // Leave something for the next address, unless there is none.
+            val slice = if (i == addresses.lastIndex) left else maxOf(left * 3 / 5, minOf(left, MIN_SLICE_MS))
             val socket = factory()
             try {
-                net.bindSocket(socket)
-                socket.connect(InetSocketAddress(resolve(net, host), port), timeoutMs)
+                if (net != null) bind(net, socket)
+                try {
+                    socket.connect(InetSocketAddress(address, port), slice.toInt())
+                } catch (e: IOException) {
+                    throw if (net != null && isPermissionProblem(e)) BindRefused(e) else e
+                }
+                if (socket is UpstreamSocket) socket.network = net ?: activeNetwork()
                 return socket
             } catch (e: Exception) {
                 runCatching { socket.close() }
-                // A timeout means the peer is unreachable, not that binding is
-                // broken; retrying unbound would only double the wait.
-                if (e is SocketTimeoutException || e is java.net.UnknownHostException) throw e
-                Logger.d("Bound connect to $host:$port failed ($e), retrying unbound")
-                val plain = factory()
-                try {
-                    plain.connect(InetSocketAddress(resolve(null, host), port), timeoutMs)
-                } catch (retry: Exception) {
-                    runCatching { plain.close() }
-                    throw e
-                }
-                if (bindingUsable) {
-                    bindingUsable = false
-                    Logger.w(
-                        "VPN bypass disabled for this session: the system refused " +
-                            "to bind sockets to the underlying network ($e)"
-                    )
-                }
-                return plain
+                if (e is BindRefused) throw e
+                if (addresses.size > 1) Dns.demote(host, address)
+                failure = e
             }
         }
+        throw failure ?: SocketTimeoutException("connect to $host:$port timed out")
+    }
 
-        val addr = resolve(null, host)
-        val socket = factory()
+    private fun bind(net: Network, socket: Socket) {
         try {
-            socket.connect(InetSocketAddress(addr, port), timeoutMs)
-        } catch (e: Exception) {
-            runCatching { socket.close() }
-            throw e
+            net.bindSocket(socket)
+        } catch (e: IOException) {
+            throw BindRefused(e)
         }
-        return socket
     }
 
-    /** Binds an already-created socket; used for the local-IP probe. */
-    fun bind(socket: DatagramSocket) {
-        if (Build.VERSION.SDK_INT < 22) return
-        val net = pick() ?: return
-        runCatching { net.bindSocket(socket) }
-    }
-
-    /** Opens an HTTP(S) connection outside the tunnel when needed. */
-    fun openConnection(url: URL): URLConnection {
-        val net = pick() ?: return url.openConnection()
-        return runCatching { net.openConnection(url) }.getOrElse { url.openConnection() }
+    private fun isPermissionProblem(e: Throwable): Boolean {
+        var c: Throwable? = e
+        while (c != null) {
+            val m = c.message.orEmpty()
+            if ("EPERM" in m || "EACCES" in m || "Permission denied" in m || "not permitted" in m) return true
+            c = c.cause
+        }
+        return false
     }
 
     /** Cached lookup with a DoH fallback, on [net] when given. */
-    private fun resolve(net: Network?, host: String): InetAddress {
-        if (ProxyConfig.isIpv4(host)) return InetAddress.getByName(host)
-        val addrs = com.flowseal.tgwsproxy.net.Dns.resolve(host) { h ->
-            net?.getAllByName(h) ?: InetAddress.getAllByName(h)
-        }
-        return addrs.first()
+    private fun resolve(net: Network?, host: String): List<InetAddress> {
+        if (ProxyConfig.isIpv4(host)) return listOf(InetAddress.getByName(host))
+        return Dns.resolve(host) { h -> net?.getAllByName(h) ?: InetAddress.getAllByName(h) }
     }
 
     // ---------------------------------------------------------- network watch
+
+    /** What a network change means for the connections that are open. */
+    class Change(
+        /** False while there is no network at all. */
+        val online: Boolean,
+        /** Tells whether a network still exists; connections over one that does not are dead. */
+        val exists: (Network) -> Boolean,
+    )
 
     @Volatile
     private var callback: ConnectivityManager.NetworkCallback? = null
@@ -214,7 +279,7 @@ object NetworkBinder {
     private var lastSignature: String? = null
 
     private val watchHandler by lazy {
-        android.os.Handler(android.os.HandlerThread("net-watch").apply { start() }.looper)
+        Handler(HandlerThread("net-watch").apply { start() }.looper)
     }
 
     /**
@@ -223,25 +288,34 @@ object NetworkBinder {
      * Sockets and cooldowns tied to the old network are useless after that.
      */
     @SuppressLint("MissingPermission")
-    fun watch(onChange: () -> Unit) {
+    fun watch(onChange: (Change) -> Unit) {
         unwatch()
         val ctx = appContext ?: return
         val cm = connectivity(ctx) ?: return
         lastSignature = signature(cm)
-        val fire = Runnable {
-            val sig = signature(cm)
-            if (sig == lastSignature) return@Runnable
-            Logger.i("Network changed: ${lastSignature ?: "none"} -> ${sig ?: "none"}")
-            lastSignature = sig
-            cached = null
-            cachedAt = 0L
-            bindingUsable = true
-            runCatching { onChange() }.onFailure { Logger.w("Network change handler failed: $it") }
-        }
         val cb = object : ConnectivityManager.NetworkCallback() {
+            private val scheduled = AtomicBoolean()
+
+            // Not restarted by every event: signal strength alone can change
+            // often enough to put the reaction off forever.
             private fun poke() {
-                watchHandler.removeCallbacks(fire)
-                watchHandler.postDelayed(fire, 1_500)
+                if (scheduled.compareAndSet(false, true)) watchHandler.postDelayed(::look, SETTLE_MS)
+            }
+
+            private fun look() {
+                scheduled.set(false)
+                if (callback !== this) return
+                val sig = signature(cm)
+                if (sig == lastSignature) return
+                Logger.i("Network changed: ${lastSignature ?: "none"} -> ${sig ?: "none"}")
+                lastSignature = sig
+                forget()
+                vpnState = null
+                val change = Change(online = sig != null) { net ->
+                    allNetworks(cm).any { it == net } && cm.getNetworkCapabilities(net) != null
+                }
+                runCatching { onChange(change) }
+                    .onFailure { Logger.w("Network change handler failed: $it") }
             }
 
             override fun onAvailable(network: Network) = poke()
@@ -252,9 +326,11 @@ object NetworkBinder {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
-        runCatching { cm.registerNetworkCallback(request, cb) }
-            .onSuccess { callback = cb }
-            .onFailure { Logger.d("Network watch unavailable: $it") }
+        callback = cb
+        runCatching { cm.registerNetworkCallback(request, cb) }.onFailure {
+            callback = null
+            Logger.d("Network watch unavailable: $it")
+        }
     }
 
     fun unwatch() {
@@ -264,33 +340,39 @@ object NetworkBinder {
         runCatching { connectivity(ctx)?.unregisterNetworkCallback(cb) }
     }
 
-    /** Identity of the current default route: network handle + transport. */
+    /** Identity of the current default route: network handle + transport; null when offline. */
     @SuppressLint("MissingPermission")
     private fun signature(cm: ConnectivityManager): String? {
         if (Build.VERSION.SDK_INT >= 23) {
-            val net = runCatching { cm.activeNetwork }.getOrNull() ?: return null
+            val net = activeNetwork(cm) ?: return null
             val caps = cm.getNetworkCapabilities(net)
             val vpn = if (vpnActive(cm)) "+vpn" else ""
             return "$net/${caps?.let { transportId(it, vpnFirst = true) } ?: "?"}$vpn"
         }
+        // Not the subtype: LTE <-> 3G keeps the connections alive.
         @Suppress("DEPRECATION")
         val info = runCatching { cm.activeNetworkInfo }.getOrNull() ?: return null
         @Suppress("DEPRECATION")
-        return if (info.isConnected) "${info.type}/${info.subtype}" else null
+        return if (info.isConnected) "type ${info.type}" else null
     }
+
+    private fun activeNetwork(): Network? = appContext?.let { connectivity(it) }?.let { activeNetwork(it) }
+
+    @SuppressLint("MissingPermission")
+    private fun activeNetwork(cm: ConnectivityManager): Network? =
+        if (Build.VERSION.SDK_INT >= 23) runCatching { cm.activeNetwork }.getOrNull() else null
 
     private fun pick(): Network? {
         if (!enabled || !bindingUsable) return null
         val ctx = appContext ?: return null
         val now = System.currentTimeMillis()
-        val hit = cached
-        if (hit != null && now - cachedAt < CACHE_TTL_MS) return hit
+        if (now < pausedUntil) return null
+        choice?.let { if (now - it.at in 0 until CACHE_TTL_MS) return it.network }
 
         val cm = connectivity(ctx) ?: return null
         // Only step outside the default network when there is a tunnel to avoid.
         val chosen = if (vpnActive(cm)) selectNonVpn(cm) else null
-        cached = chosen
-        cachedAt = now
+        choice = Choice(chosen, now)
         return chosen
     }
 

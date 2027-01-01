@@ -450,13 +450,8 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun localIp(): String = runCatching {
-        java.net.DatagramSocket().use { s ->
-            com.flowseal.tgwsproxy.core.NetworkBinder.bind(s)
-            s.connect(java.net.InetAddress.getByName("8.8.8.8"), 80)
-            s.localAddress.hostAddress ?: "127.0.0.1"
-        }
-    }.getOrDefault("127.0.0.1")
+    private fun localIp(): String =
+        com.flowseal.tgwsproxy.core.LanAddress.find() ?: "127.0.0.1"
 
     private fun openInTelegram() {
         val link = tgLink()

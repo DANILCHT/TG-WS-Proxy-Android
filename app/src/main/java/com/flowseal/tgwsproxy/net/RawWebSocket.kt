@@ -1,9 +1,12 @@
 package com.flowseal.tgwsproxy.net
 
+import android.net.Network
 import com.flowseal.tgwsproxy.core.Crypto
 import com.flowseal.tgwsproxy.core.Logger
-import java.io.OutputStream
-import java.net.Socket
+import java.io.ByteArrayOutputStream
+import java.io.IOException
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.locks.ReentrantLock
 
 class WsHandshakeError(
     val statusCode: Int,
@@ -19,9 +22,12 @@ class WsHandshakeError(
 /**
  * Port of proxy/raw_websocket.py — a minimal RFC 6455 client that only does
  * what the MTProto bridge needs: masked binary frames, ping/pong, close.
+ *
+ * One thread reads ([recv], [isAlive]); any thread may write, [close] or
+ * [abort]. Nothing here waits for a write that is stuck: [ping] skips its turn
+ * and [close] drops the connection.
  */
 class RawWebSocket private constructor(
-    private val socket: Socket,
     private val stream: SocketStream,
     /** True for wss:// (TLS), false for plain ws://. */
     val secure: Boolean,
@@ -36,6 +42,12 @@ class RawWebSocket private constructor(
         const val OP_PONG = 0xA
 
         const val MAX_MESSAGE_LEN = 16 * 1024 * 1024
+
+        private const val MAX_HEADER_LINE = 8 * 1024
+        private const val MAX_HEADERS = 100
+
+        /** First byte of a CLOSE frame: control frames are never fragmented. */
+        private const val CLOSE_FRAME_BYTE = 0x80 or OP_CLOSE
 
         private val CLOSE_REASONS = mapOf(
             1000 to "normal", 1001 to "going_away", 1002 to "protocol_error",
@@ -70,7 +82,7 @@ class RawWebSocket private constructor(
         ): RawWebSocket {
             val serverName = sni ?: domain
 
-            val sock: Socket = if (secure) {
+            val stream = if (secure) {
                 Tls.connect(
                     host = host,
                     port = port,
@@ -83,12 +95,10 @@ class RawWebSocket private constructor(
                     hostnameToVerify = serverName,
                 )
             } else {
-                Tls.connectPlain(host, port, connectTimeoutMs, bufferSize).also {
-                    it.soTimeout = timeoutMs
-                }
+                SocketStream(Tls.connectPlain(host, port, connectTimeoutMs, bufferSize))
+                    .also { it.setReadTimeout(timeoutMs) }
             }
 
-            val stream = SocketStream(sock, 32 * 1024)
             try {
                 val wsKey = Crypto.base64(Crypto.randomBytes(16))
 
@@ -107,24 +117,21 @@ class RawWebSocket private constructor(
 
                 val responseLines = ArrayList<String>()
                 while (true) {
-                    val line = stream.readLine() ?: break
+                    val line = stream.readLine(MAX_HEADER_LINE) ?: break
                     val trimmed = line.trim()
                     if (trimmed.isEmpty()) break
                     responseLines.add(trimmed)
-                    if (responseLines.size > 100) break
+                    if (responseLines.size > MAX_HEADERS) throw IOException("too many headers")
                 }
 
-                if (responseLines.isEmpty()) {
-                    stream.close()
-                    throw WsHandshakeError(0, "empty response")
-                }
+                if (responseLines.isEmpty()) throw WsHandshakeError(0, "empty response")
 
                 val firstLine = responseLines[0]
                 val parts = firstLine.split(" ", limit = 3)
                 val statusCode = if (parts.size >= 2) parts[1].toIntOrNull() ?: 0 else 0
 
                 if (statusCode == 101) {
-                    return RawWebSocket(sock, stream, secure)
+                    return RawWebSocket(stream, secure)
                 }
 
                 val headers = HashMap<String, String>()
@@ -134,78 +141,148 @@ class RawWebSocket private constructor(
                         headers[hl.substring(0, i).trim().lowercase()] = hl.substring(i + 1).trim()
                     }
                 }
-                stream.close()
                 throw WsHandshakeError(statusCode, firstLine, headers, headers["location"])
             } catch (e: Throwable) {
-                stream.close()
+                stream.abort()
                 throw e
             }
         }
-
-        private fun xorMaskInto(
-            data: ByteArray, off: Int, len: Int,
-            mask: ByteArray, out: ByteArray, outOff: Int,
-        ) = WsFraming.xorMaskInto(data, off, len, mask, out, outOff)
     }
 
+    /** No more messages will be sent or received; the TCP connection may still be closing. */
     @Volatile
     var closed: Boolean = false
         private set
 
-    /** Timestamp used by the connection pools to expire idle sockets. */
-    @Volatile
-    var createdAtNanos: Long = System.nanoTime()
+    /** The connection itself has been given up. */
+    private val released = AtomicBoolean()
 
-    private val writeLock = Any()
-    private val output: OutputStream = socket.getOutputStream()
-    private val frag = java.io.ByteArrayOutputStream()
+    private val writeLock = ReentrantLock()
+
+    /** When the write going on right now began, 0 = none. */
+    @Volatile
+    private var writingSince = 0L
+
+    /** A PONG the reading thread owes but could not send past a write in progress. */
+    @Volatile
+    private var owedPong: ByteArray? = null
+
+    /** When the oldest PING still without any reaction was sent, 0 = none. */
+    @Volatile
+    private var pingedAt = 0L
+
+    private val fragments = ByteArrayOutputStream()
 
     /** Time of the last frame written, for keepalive pings. */
     @Volatile
     var lastSendNanos: Long = System.nanoTime()
         private set
 
-    val isBroken: Boolean
-        get() = closed || socket.isClosed || socket.isInputShutdown || socket.isOutputShutdown
+    /** When bytes last arrived, a complete message or not. */
+    val lastReadNanos: Long
+        get() = stream.lastReadNanos
 
-    fun setReadTimeout(ms: Int) {
-        runCatching { socket.soTimeout = ms }
-    }
+    /** True once this server has answered a PING, so its silence after one means something. */
+    @Volatile
+    var answersPings: Boolean = false
+        private set
+
+    /** True while an incoming message has begun and is not complete yet. */
+    @Volatile
+    var midMessage: Boolean = false
+        private set
+
+    val isBroken: Boolean
+        get() = closed || !stream.isOpen
+
+    /** The network the connection runs over, null when unknown. */
+    val network: Network?
+        get() = stream.network
+
+    /** How long the write in progress has been going on, ms; 0 when there is none. */
+    fun writingForMs(now: Long = System.nanoTime()): Long = since(writingSince, now)
+
+    /** How long a PING has been waiting for any sign of life, ms; 0 when there is none. */
+    fun silentAfterPingMs(now: Long = System.nanoTime()): Long = since(pingedAt, now)
+
+    private fun since(start: Long, now: Long): Long =
+        if (start == 0L) 0L else maxOf(1L, (now - start) / 1_000_000)
+
+    /** The current time in a form that is never 0, which stands for "not set". */
+    private fun stamp(): Long = System.nanoTime() or 1L
+
+    /**
+     * For idle connections: false when the server has closed this one or is
+     * about to. Only for the thread that owns it, like [recv].
+     */
+    fun isAlive(): Boolean = !isBroken && stream.isAlive() && stream.peek() != CLOSE_FRAME_BYTE
+
+    fun setReadTimeout(ms: Int) = stream.setReadTimeout(ms)
 
     @Throws(Exception::class)
     fun send(data: ByteArray) {
-        if (closed) throw java.io.IOException("WebSocket closed")
-        val frame = buildFrame(OP_BINARY, data, 0, data.size, mask = true)
-        synchronized(writeLock) {
-            output.write(frame)
-            output.flush()
-        }
-        lastSendNanos = System.nanoTime()
+        if (closed) throw IOException("WebSocket closed")
+        write(WsFraming.buildFrame(OP_BINARY, data, 0, data.size, mask = true))
     }
 
+    /** Sends each of [parts] as its own message, all in one write. */
     @Throws(Exception::class)
     fun sendBatch(parts: List<ByteArray>) {
-        if (closed) throw java.io.IOException("WebSocket closed")
-        synchronized(writeLock) {
-            for (p in parts) output.write(buildFrame(OP_BINARY, p, 0, p.size, mask = true))
-            output.flush()
+        if (closed) throw IOException("WebSocket closed")
+        if (parts.isNotEmpty()) write(WsFraming.buildFrames(OP_BINARY, parts))
+    }
+
+    private fun write(frames: ByteArray) {
+        writeLock.lock()
+        try {
+            writeLocked(frames)
+        } finally {
+            writeLock.unlock()
         }
-        lastSendNanos = System.nanoTime()
+        sendOwedPong()
+    }
+
+    private fun writeLocked(frames: ByteArray) {
+        if (released.get()) throw IOException("WebSocket closed")
+        writingSince = stamp()
+        try {
+            stream.write(frames)
+            stream.flush()
+            lastSendNanos = System.nanoTime()
+        } finally {
+            writingSince = 0L
+        }
+    }
+
+    /** Whoever holds the lock sends the PONG, so the reading thread never waits for it. */
+    private fun sendOwedPong() {
+        while (owedPong != null && writeLock.tryLock()) {
+            try {
+                val payload = owedPong ?: return
+                owedPong = null
+                runCatching { writeLocked(WsFraming.buildFrame(OP_PONG, payload, 0, payload.size, mask = true)) }
+            } finally {
+                writeLock.unlock()
+            }
+        }
     }
 
     /**
      * Sends an empty PING. Keeps idle sessions alive through Cloudflare (which
-     * drops a WebSocket after 100 s of silence) and mobile NATs.
+     * drops a WebSocket after 100 s of silence) and mobile NATs, and shows
+     * whether the other side still answers, see [silentAfterPingMs]. Does
+     * nothing while something else is being written.
      */
     @Throws(Exception::class)
     fun ping() {
-        if (closed) return
-        val frame = buildFrame(OP_PING, ByteArray(0), 0, 0, mask = true)
-        synchronized(writeLock) {
-            output.write(frame)
-            output.flush()
+        if (closed || !writeLock.tryLock()) return
+        try {
+            writeLocked(WsFraming.buildFrame(OP_PING, ByteArray(0), 0, 0, mask = true))
+            if (pingedAt == 0L) pingedAt = stamp()
+        } finally {
+            writeLock.unlock()
         }
-        lastSendNanos = System.nanoTime()
+        sendOwedPong()
     }
 
     /** Returns the next application message, or null when the peer closed. */
@@ -213,68 +290,68 @@ class RawWebSocket private constructor(
     fun recv(): ByteArray? {
         while (!closed) {
             val f = readFrame()
+            pingedAt = 0L
             when (f.opcode) {
                 OP_CLOSE -> {
-                    closed = true
                     val (code, reason) = parseClose(f.payload)
                     Logger.d("WS OP_CLOSE from upstream: code=$code reason='$reason'")
-                    runCatching {
-                        val echo = if (f.payload.size >= 2) f.payload.copyOfRange(0, 2) else ByteArray(0)
-                        synchronized(writeLock) {
-                            output.write(buildFrame(OP_CLOSE, echo, 0, echo.size, mask = true))
-                            output.flush()
-                        }
-                    }
+                    close(if (f.payload.size >= 2) f.payload.copyOfRange(0, 2) else ByteArray(0))
                     return null
                 }
 
                 OP_PING -> {
-                    runCatching {
-                        synchronized(writeLock) {
-                            output.write(buildFrame(OP_PONG, f.payload, 0, f.payload.size, mask = true))
-                            output.flush()
-                        }
-                    }
-                    continue
+                    owedPong = f.payload
+                    sendOwedPong()
                 }
 
-                OP_PONG -> continue
+                OP_PONG -> answersPings = true
 
                 OP_CONT, OP_TEXT, OP_BINARY -> {
-                    if (f.fin && frag.size() == 0) return f.payload
-                    frag.write(f.payload)
-                    if (frag.size() > MAX_MESSAGE_LEN) {
-                        throw java.io.IOException("WS message too large: ${frag.size()} bytes")
+                    if (f.fin && fragments.size() == 0) return f.payload
+                    fragments.write(f.payload)
+                    if (fragments.size() > MAX_MESSAGE_LEN) {
+                        throw IOException("WS message too large: ${fragments.size()} bytes")
                     }
                     if (!f.fin) continue
-                    val message = frag.toByteArray()
-                    frag.reset()
+                    val message = fragments.toByteArray()
+                    fragments.reset()
                     return message
                 }
-
-                else -> continue
             }
         }
         return null
     }
 
-    fun close() {
-        if (closed) return
+    /**
+     * Says goodbye and drops the connection. When a write is stuck there is
+     * nobody to say goodbye to, so the connection is dropped right away.
+     */
+    fun close() = close(ByteArray(0))
+
+    private fun close(code: ByteArray) {
         closed = true
-        runCatching {
-            synchronized(writeLock) {
-                output.write(buildFrame(OP_CLOSE, ByteArray(0), 0, 0, mask = true))
-                output.flush()
-            }
+        if (!writeLock.tryLock()) {
+            abort()
+            return
         }
-        runCatching { socket.close() }
-        runCatching { stream.close() }
+        try {
+            if (released.get()) return
+            runCatching { writeLocked(WsFraming.buildFrame(OP_CLOSE, code, 0, code.size, mask = true)) }
+            released.set(true)
+            // A TLS close writes too: count it, so that a stuck one is noticed.
+            writingSince = stamp()
+            stream.close()
+        } finally {
+            writingSince = 0L
+            writeLock.unlock()
+        }
     }
 
-    /** Drops the socket without the closing handshake (used on hard errors). */
+    /** Drops the connection without the closing handshake, releasing a stuck [send] as well. */
     fun abort() {
         closed = true
-        runCatching { socket.close() }
+        released.set(true)
+        stream.abort()
     }
 
     private class Frame(val opcode: Int, val payload: ByteArray, val fin: Boolean)
@@ -282,6 +359,7 @@ class RawWebSocket private constructor(
     @Throws(Exception::class)
     private fun readFrame(): Frame {
         val hdr = stream.readExactly(2)
+        midMessage = true
         val fin = (hdr[0].toInt() and 0x80) != 0
         val opcode = hdr[0].toInt() and 0x0F
         var length = (hdr[1].toInt() and 0x7F).toLong()
@@ -295,19 +373,16 @@ class RawWebSocket private constructor(
             for (b in ext) length = (length shl 8) or (b.toInt() and 0xFF).toLong()
         }
 
-        if (length > MAX_MESSAGE_LEN) {
-            throw java.io.IOException("WS frame too large: $length bytes")
+        if (length < 0 || length > MAX_MESSAGE_LEN) {
+            throw IOException("WS frame too large: $length bytes")
         }
 
         val masked = (hdr[1].toInt() and 0x80) != 0
-        return if (masked) {
-            val maskKey = stream.readExactly(4)
-            val payload = stream.readExactly(length.toInt())
-            xorMaskInto(payload, 0, payload.size, maskKey, payload, 0)
-            Frame(opcode, payload, fin)
-        } else {
-            Frame(opcode, stream.readExactly(length.toInt()), fin)
-        }
+        val maskKey = if (masked) stream.readExactly(4) else null
+        val payload = stream.readExactly(length.toInt())
+        if (maskKey != null) WsFraming.xorMaskInto(payload, 0, payload.size, maskKey, payload, 0)
+        midMessage = !fin || (opcode >= OP_CLOSE && fragments.size() > 0)
+        return Frame(opcode, payload, fin)
     }
 
     private fun parseClose(payload: ByteArray?): Pair<Int?, String> {
@@ -319,14 +394,6 @@ class RawWebSocket private constructor(
             code to (if (name != null) "$text ($name)" else text)
         }.getOrDefault(null to "")
     }
-
-    private fun buildFrame(
-        opcode: Int,
-        data: ByteArray,
-        off: Int,
-        len: Int,
-        mask: Boolean,
-    ): ByteArray = WsFraming.buildFrame(opcode, data, off, len, mask)
 }
 
 /**
@@ -350,63 +417,63 @@ internal object WsFraming {
         }
     }
 
+    private fun newMaskKey(): ByteArray = ByteArray(4).also { maskRng.get()!!.nextBytes(it) }
+
+    private fun frameSize(len: Int, mask: Boolean): Int =
+        len + (if (mask) 4 else 0) + when {
+            len < 126 -> 2
+            len < 65536 -> 4
+            else -> 10
+        }
+
     fun buildFrame(
         opcode: Int,
         data: ByteArray,
         off: Int,
         len: Int,
         mask: Boolean,
-        maskKey: ByteArray = maskRng.get()!!.let { r -> ByteArray(4).also { r.nextBytes(it) } },
-    ): ByteArray {
-        val fb = (0x80 or opcode).toByte()
-        if (!mask) {
-            return when {
-                len < 126 -> ByteArray(2 + len).also {
-                    it[0] = fb; it[1] = len.toByte()
-                    System.arraycopy(data, off, it, 2, len)
-                }
+        maskKey: ByteArray = newMaskKey(),
+    ): ByteArray = ByteArray(frameSize(len, mask)).also {
+        putFrame(it, 0, opcode, data, off, len, if (mask) maskKey else null)
+    }
 
-                len < 65536 -> ByteArray(4 + len).also {
-                    it[0] = fb; it[1] = 126
-                    it[2] = ((len shr 8) and 0xFF).toByte()
-                    it[3] = (len and 0xFF).toByte()
-                    System.arraycopy(data, off, it, 4, len)
-                }
+    /** One masked frame per part, back to back. */
+    fun buildFrames(opcode: Int, parts: List<ByteArray>): ByteArray {
+        val out = ByteArray(parts.sumOf { frameSize(it.size, mask = true) })
+        var at = 0
+        for (p in parts) at = putFrame(out, at, opcode, p, 0, p.size, newMaskKey())
+        return out
+    }
 
-                else -> ByteArray(10 + len).also {
-                    it[0] = fb; it[1] = 127
-                    for (i in 0 until 8) {
-                        it[2 + i] = ((len.toLong() shr (8 * (7 - i))) and 0xFF).toByte()
-                    }
-                    System.arraycopy(data, off, it, 10, len)
-                }
+    /** Encodes a frame into [out] at [start] and returns the offset behind it. */
+    private fun putFrame(
+        out: ByteArray, start: Int, opcode: Int,
+        data: ByteArray, off: Int, len: Int, maskKey: ByteArray?,
+    ): Int {
+        var p = start
+        val maskBit = if (maskKey != null) 0x80 else 0
+        out[p++] = (0x80 or opcode).toByte()
+        when {
+            len < 126 -> out[p++] = (maskBit or len).toByte()
+
+            len < 65536 -> {
+                out[p++] = (maskBit or 126).toByte()
+                out[p++] = (len shr 8).toByte()
+                out[p++] = len.toByte()
+            }
+
+            else -> {
+                out[p++] = (maskBit or 127).toByte()
+                for (shift in 56 downTo 0 step 8) out[p++] = (len.toLong() shr shift).toByte()
             }
         }
-
-        return when {
-            len < 126 -> ByteArray(6 + len).also {
-                it[0] = fb; it[1] = (0x80 or len).toByte()
-                System.arraycopy(maskKey, 0, it, 2, 4)
-                xorMaskInto(data, off, len, maskKey, it, 6)
-            }
-
-            len < 65536 -> ByteArray(8 + len).also {
-                it[0] = fb; it[1] = (0x80 or 126).toByte()
-                it[2] = ((len shr 8) and 0xFF).toByte()
-                it[3] = (len and 0xFF).toByte()
-                System.arraycopy(maskKey, 0, it, 4, 4)
-                xorMaskInto(data, off, len, maskKey, it, 8)
-            }
-
-            else -> ByteArray(14 + len).also {
-                it[0] = fb; it[1] = (0x80 or 127).toByte()
-                for (i in 0 until 8) {
-                    it[2 + i] = ((len.toLong() shr (8 * (7 - i))) and 0xFF).toByte()
-                }
-                System.arraycopy(maskKey, 0, it, 10, 4)
-                xorMaskInto(data, off, len, maskKey, it, 14)
-            }
+        if (maskKey == null) {
+            System.arraycopy(data, off, out, p, len)
+        } else {
+            System.arraycopy(maskKey, 0, out, p, 4)
+            p += 4
+            xorMaskInto(data, off, len, maskKey, out, p)
         }
+        return p + len
     }
 }
-

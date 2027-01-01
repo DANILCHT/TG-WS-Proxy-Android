@@ -1,15 +1,21 @@
 package com.flowseal.tgwsproxy.net
 
 import android.annotation.SuppressLint
+import android.os.Build
+import android.os.ParcelFileDescriptor
+import android.system.Os
+import android.system.OsConstants
 import com.flowseal.tgwsproxy.core.Logger
 import com.flowseal.tgwsproxy.core.NetworkBinder
 import com.flowseal.tgwsproxy.core.ProxyConfig
+import java.io.IOException
 import java.net.Socket
 import java.security.KeyStore
 import java.security.cert.X509Certificate
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLHandshakeException
 import javax.net.ssl.SSLPeerUnverifiedException
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -52,6 +58,18 @@ object Tls {
     var verifyCertificates: Boolean = true
         private set
 
+    /**
+     * False on Android 7 and older, where the system's TLS writes to the
+     * descriptor of the socket directly and there is no way to step in between
+     * (see [StreamOnlySocket]). Unit tests run with SDK_INT = 0.
+     */
+    val canSplitHandshake: Boolean
+        get() = (Build.VERSION.SDK_INT >= 26 || Build.VERSION.SDK_INT == 0) && !streamTlsBroken
+
+    /** Set when the stream-based TLS of Android 8-10 misbehaves on this device. */
+    @Volatile
+    private var streamTlsBroken = false
+
     fun configure(cfg: ProxyConfig) {
         fragmentByDefault = cfg.fragmentClientHello
         fragmentDelayMs = cfg.fragmentDelayMs.toLong()
@@ -90,14 +108,45 @@ object Tls {
         runCatching { socket.sendBufferSize = bufferSize }
     }
 
+    // Not in OsConstants; the same on every Linux (netinet/tcp.h).
+    private const val TCP_KEEPIDLE = 4
+    private const val TCP_KEEPINTVL = 5
+    private const val TCP_KEEPCNT = 6
+
+    private const val USER_TIMEOUT_MS = 20_000
+    private const val KEEPIDLE_S = 60
+    private const val KEEPINTVL_S = 10
+    private const val KEEPCNT = 3
+
+    /**
+     * Makes the kernel give up on a dead connection in seconds: by default it
+     * retransmits for about 15 minutes, and the first keepalive goes out after
+     * two hours. Only from Android 10 on: before it `fromSocket()` shares the
+     * descriptor instead of duplicating it, and closing it kills the socket.
+     */
+    private fun failFast(socket: Socket) {
+        if (Build.VERSION.SDK_INT < 29) return
+        runCatching {
+            ParcelFileDescriptor.fromSocket(socket).use { pfd ->
+                fun set(option: Int, value: Int) = runCatching {
+                    Os.setsockoptInt(pfd.fileDescriptor, OsConstants.IPPROTO_TCP, option, value)
+                }
+                set(OsConstants.TCP_USER_TIMEOUT, USER_TIMEOUT_MS)
+                set(TCP_KEEPIDLE, KEEPIDLE_S)
+                set(TCP_KEEPINTVL, KEEPINTVL_S)
+                set(TCP_KEEPCNT, KEEPCNT)
+            }
+        }.onFailure { Logger.d("Socket tuning failed: $it") }
+    }
+
     /**
      * Connects a plain TCP socket, routed around an active VPN when the user
      * asked for that. Used by the non-TLS fallbacks as well.
      *
-     * With [fragmentHandshake] the first write (a TLS ClientHello or an HTTP
-     * request) is split, see [FragmentingSocket]. Not inside a VPN tunnel:
-     * nothing there can read the packets, and some VPN clients route by the
-     * name they sniff from the first one.
+     * With [fragmentHandshake] a TLS ClientHello leaves in two parts, see
+     * [FragmentingSocket]. Not inside a VPN tunnel: nothing there can read the
+     * packets, and some VPN clients route by the name they sniff from the first
+     * one.
      */
     @Throws(Exception::class)
     fun connectPlain(
@@ -107,12 +156,12 @@ object Tls {
         bufferSize: Int,
         fragmentHandshake: Boolean = false,
     ): Socket {
-        val split = fragmentHandshake && !NetworkBinder.insideVpn()
+        val split = fragmentHandshake && canSplitHandshake && !NetworkBinder.insideVpn()
         return NetworkBinder.connect(host, port, connectTimeoutMs) {
-            val s = if (split) FragmentingSocket(fragmentDelayMs) else Socket()
+            val s = if (split) FragmentingSocket(fragmentDelayMs) else UpstreamSocket()
             applySocketOpts(s, bufferSize)
             s
-        }
+        }.also { failFast(it) }
     }
 
     /**
@@ -125,6 +174,7 @@ object Tls {
      * [forceVerify] ignores the global switch; used for GitHub and DoH, where a
      * spoofed answer would matter.
      */
+    @Throws(Exception::class)
     fun connect(
         host: String,
         port: Int,
@@ -136,20 +186,21 @@ object Tls {
         verify: Verify = Verify.FULL,
         hostnameToVerify: String = sni,
         forceVerify: Boolean = false,
-    ): SSLSocket {
+    ): SocketStream {
         val mode = if (verifyCertificates || forceVerify) verify else Verify.NONE
         val raw = connectPlain(host, port, connectTimeoutMs, bufferSize, fragmentHandshake)
+        val throughStreams = raw is FragmentingSocket && Build.VERSION.SDK_INT in 26..29
         try {
             raw.soTimeout = readTimeoutMs
 
             val factory = if (mode == Verify.NONE) insecureFactory else verifyingFactory
-            val ssl = factory.createSocket(raw, sni, port, true) as SSLSocket
-            applySocketOpts(ssl, bufferSize)
+            val carrier = if (throughStreams) StreamOnlySocket(raw) else raw
+            val ssl = factory.createSocket(carrier, sni, port, true) as SSLSocket
             setSni(ssl, sni)
-            ssl.soTimeout = readTimeoutMs
+            runCatching { ssl.soTimeout = readTimeoutMs }
             try {
                 ssl.startHandshake()
-            } catch (e: javax.net.ssl.SSLHandshakeException) {
+            } catch (e: SSLHandshakeException) {
                 if (mode != Verify.NONE && isCertProblem(e)) {
                     Logger.w(
                         "TLS certificate check failed for $sni: ${e.message?.take(120)}. " +
@@ -161,10 +212,16 @@ object Tls {
             if (mode == Verify.FULL &&
                 !HttpsURLConnection.getDefaultHostnameVerifier().verify(hostnameToVerify, ssl.session)
             ) {
-                runCatching { ssl.close() }
                 throw SSLPeerUnverifiedException("certificate does not match $hostnameToVerify")
             }
-            return ssl
+            return SocketStream(ssl, carrier = raw)
+        } catch (e: RuntimeException) {
+            runCatching { raw.close() }
+            if (throughStreams) {
+                streamTlsBroken = true
+                Logger.w("TLS split turned off, the system's TLS does not support it here: $e")
+            }
+            throw IOException("TLS failure: $e", e)
         } catch (e: Throwable) {
             runCatching { raw.close() }
             throw e
@@ -184,7 +241,7 @@ object Tls {
 
     private fun setSni(ssl: SSLSocket, sni: String) {
         if (ProxyConfig.isIpv4(sni)) return // IP literals are not valid SNI
-        if (android.os.Build.VERSION.SDK_INT >= 24) {
+        if (Build.VERSION.SDK_INT >= 24 || Build.VERSION.SDK_INT == 0) {
             runCatching {
                 val params = ssl.sslParameters
                 params.serverNames = listOf(SNIHostName(sni))

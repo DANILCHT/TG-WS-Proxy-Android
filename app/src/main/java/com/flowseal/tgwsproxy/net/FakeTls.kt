@@ -185,7 +185,7 @@ object FakeTls {
         try {
             while (true) {
                 val n = src.read(buf, 0, buf.size)
-                if (n <= 0) break
+                if (n < 0) break
                 dst.write(buf, 0, n)
                 dst.flush()
             }
@@ -202,76 +202,57 @@ object FakeTls {
  */
 class FakeTlsStream(private val inner: SocketStream) : DataStream {
 
-    private var pending = ByteArray(0)
-    private var pendingPos = 0
-    private var readLeft = 0
+    /** Bytes of the current application data record not read yet. */
+    private var recordLeft = 0
 
-    private fun buffered(): Int = pending.size - pendingPos
+    /** True once the client sent something that is not application data: the stream is over. */
+    private var ended = false
 
     override fun readExactly(n: Int): ByteArray {
         val out = ByteArray(n)
         var got = 0
         while (got < n) {
-            if (buffered() == 0) {
-                val payload = readTlsPayload()
-                if (payload.isEmpty()) throw EOFException("incomplete TLS payload, got $got of $n")
-                pending = payload
-                pendingPos = 0
-            }
-            val take = minOf(buffered(), n - got)
-            System.arraycopy(pending, pendingPos, out, got, take)
-            pendingPos += take
-            got += take
+            val r = read(out, got, n - got)
+            if (r < 0) throw EOFException("incomplete TLS payload, got $got of $n")
+            got += r
         }
         return out
     }
 
     override fun read(dest: ByteArray, off: Int, len: Int): Int {
-        if (buffered() == 0) {
-            val payload = readTlsPayload()
-            if (payload.isEmpty()) return -1
-            pending = payload
-            pendingPos = 0
-        }
-        val n = minOf(buffered(), len)
-        System.arraycopy(pending, pendingPos, dest, off, n)
-        pendingPos += n
+        if (len == 0) return 0
+        // Empty records are legal padding, not the end of the stream.
+        while (recordLeft == 0) if (!nextRecord()) return -1
+        val n = inner.read(dest, off, minOf(len, recordLeft))
+        if (n < 0) return -1
+        recordLeft -= n
         return n
     }
 
-    private fun readTlsPayload(): ByteArray {
-        if (readLeft > 0) {
-            val buf = ByteArray(minOf(readLeft, 65536))
-            val n = inner.read(buf, 0, buf.size)
-            if (n <= 0) return ByteArray(0)
-            readLeft -= n
-            return if (n == buf.size) buf else buf.copyOf(n)
-        }
-
-        while (true) {
+    /** Moves on to the next application data record; false at the end of the stream. */
+    private fun nextRecord(): Boolean {
+        while (!ended) {
             val hdr = try {
                 inner.readExactly(5)
             } catch (_: EOFException) {
-                return ByteArray(0)
+                break
             }
-            val rtype = hdr[0].toInt() and 0xFF
-            val recLen = ((hdr[3].toInt() and 0xFF) shl 8) or (hdr[4].toInt() and 0xFF)
-
-            if (rtype == FakeTls.TLS_RECORD_CCS) {
-                if (recLen > 0) inner.readExactly(recLen)
-                continue
+            val type = hdr[0].toInt() and 0xFF
+            val len = ((hdr[3].toInt() and 0xFF) shl 8) or (hdr[4].toInt() and 0xFF)
+            when (type) {
+                FakeTls.TLS_RECORD_CCS -> if (len > 0) inner.readExactly(len)
+                FakeTls.TLS_RECORD_APPDATA -> {
+                    recordLeft = len
+                    return true
+                }
+                else -> break
             }
-            if (rtype != FakeTls.TLS_RECORD_APPDATA) return ByteArray(0)
-
-            val want = minOf(recLen, 65536)
-            val buf = ByteArray(want)
-            val n = inner.read(buf, 0, want)
-            if (n <= 0) return ByteArray(0)
-            val remaining = recLen - n
-            if (remaining > 0) readLeft = remaining
-            return if (n == buf.size) buf else buf.copyOf(n)
         }
+        ended = true
+        return false
     }
+
+    override fun isAlive(): Boolean = !ended && inner.isAlive()
 
     override fun write(data: ByteArray, off: Int, len: Int) {
         inner.write(FakeTls.wrapTlsRecord(data, off, len))

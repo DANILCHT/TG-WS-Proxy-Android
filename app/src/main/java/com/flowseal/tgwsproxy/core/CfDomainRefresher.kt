@@ -10,73 +10,97 @@ import com.flowseal.tgwsproxy.net.HttpLite
  * targets, so [HttpLite] falls back to DoH and pinned GitHub IPs, like the
  * Python version. Certificate and hostname validation stay enabled against the
  * real hostname, so pinning does not weaken TLS.
+ *
+ * The last good list is kept through [load] and [save]: when GitHub cannot be
+ * reached either, the domains built into the app may be the blocked ones.
  */
-class CfDomainRefresher(private val config: ProxyConfig) {
+class CfDomainRefresher(
+    private val load: () -> Saved? = { null },
+    private val save: (Saved) -> Unit = {},
+) {
+
+    class Saved(val domains: List<String>, val at: Long)
 
     private companion object {
         const val REFRESH_INTERVAL_MS = 3_600_000L
+
+        /** After a failed fetch, doubling up to the normal interval. */
+        const val RETRY_MS = 60_000L
+
+        /** An older list is no better than the one in the app. */
+        const val SAVED_TTL_MS = 30 * 86_400_000L
         const val MAX_BODY = 256 * 1024
     }
 
     @Volatile
     private var thread: Thread? = null
 
-    @Volatile
-    private var running = false
-
+    @Synchronized
     fun start() {
         stop()
-        Balancer.updateDomainsList(ProxyConfig.CFPROXY_DEFAULT_DOMAINS)
-        running = true
-        val t = Thread({
-            try {
-                while (running) {
-                    runCatching { refresh() }
-                    var waited = 0L
-                    while (running && waited < REFRESH_INTERVAL_MS) {
-                        Thread.sleep(1_000)
-                        waited += 1_000
-                    }
-                }
-            } catch (_: InterruptedException) {
-            }
-        }, "cfproxy-domains-refresh")
+        val now = System.currentTimeMillis()
+        val saved = runCatching(load).getOrNull()
+            ?.takeIf { now - it.at in 0 until SAVED_TTL_MS && it.domains.size >= ProxyConfig.minValidDomains() }
+        Balancer.updateDomainsList(saved?.domains ?: ProxyConfig.CFPROXY_DEFAULT_DOMAINS)
+
+        // The proxy may go to sleep and wake up many times an hour.
+        val firstAt = if (saved == null) now else saved.at + REFRESH_INTERVAL_MS
+        val t = Thread({ loop(firstAt) }, "cf-domains")
         t.isDaemon = true
         thread = t
         t.start()
     }
 
+    @Synchronized
     fun stop() {
-        running = false
         thread?.interrupt()
         thread = null
     }
 
-    private fun refresh() {
-        if (config.cfproxyUserDomains.isNotEmpty()) return
+    private fun loop(firstAt: Long) {
+        val me = Thread.currentThread()
+        var wait = firstAt - System.currentTimeMillis()
+        var retry = RETRY_MS
+        try {
+            while (true) {
+                if (wait > 0) Thread.sleep(minOf(wait, REFRESH_INTERVAL_MS))
+                if (thread !== me) return
+                val domains = runCatching { fetch() }.getOrNull()
+                if (thread !== me) return
+                if (domains == null) {
+                    wait = retry
+                    retry = minOf(retry * 2, REFRESH_INTERVAL_MS)
+                } else {
+                    Balancer.updateDomainsList(domains)
+                    runCatching { save(Saved(domains, System.currentTimeMillis())) }
+                    wait = REFRESH_INTERVAL_MS
+                    retry = RETRY_MS
+                }
+            }
+        } catch (_: InterruptedException) {
+            // stop()
+        }
+    }
 
-        val fetched = fetchDomainList()
+    /** The current list, or null when there is none to be had. */
+    private fun fetch(): List<String>? {
+        val fetched = download()
         val pool = ProxyConfig.normalizeDomainPool(fetched)
         if (pool.size >= ProxyConfig.minValidDomains()) {
-            Balancer.updateDomainsList(pool)
             Logger.i("CF proxy domain pool updated from GitHub (${pool.size} domains)")
-            return
+            return pool
         }
-
         if (fetched.isNotEmpty()) {
             Logger.w(
                 "Ignoring fetched CF proxy domains due to low-quality payload " +
                     "(total=${fetched.size}, valid=${pool.size}, " +
                     "required>=${ProxyConfig.minValidDomains()}); keeping current domain pool"
             )
-        } else {
-            Logger.w(
-                "CF proxy domain refresh failed or empty response; keeping current domain pool"
-            )
         }
+        return null
     }
 
-    private fun fetchDomainList(): List<String> {
+    private fun download(): List<String> {
         val cacheBuster = (1..7).map { 'a' + Crypto.randomInt(26) }.joinToString("")
         val body = try {
             val resp = HttpLite.request(
@@ -88,8 +112,10 @@ class CfDomainRefresher(private val config: ProxyConfig) {
             )
             if (resp.status != 200) throw java.io.IOException("HTTP ${resp.status}")
             resp.text()
+        } catch (e: InterruptedException) {
+            throw e
         } catch (e: Exception) {
-            Logger.w("Failed to fetch CF proxy domain list: $e")
+            Logger.i("CF proxy domain list not refreshed ($e); keeping the current one")
             return emptyList()
         }
 
