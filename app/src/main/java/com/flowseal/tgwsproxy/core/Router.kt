@@ -254,10 +254,11 @@ class Router(
 
     companion object {
         /**
-         * After a connect timeout. Upstream waits for an hour, which on a phone
-         * outlives the tunnel, lift or metro that caused it.
+         * After a connect timeout. Upstream waits for an hour: after a single
+         * lost packet that meant an hour of slower detours and a high ping. A few
+         * minutes are enough not to hammer an address that is really blocked.
          */
-        private const val IP_FAIL_COOLDOWN_MS = 10 * 60_000L
+        private const val IP_FAIL_COOLDOWN_MS = 3 * 60_000L
         private const val DC_FAIL_COOLDOWN_MS = 60_000L
         private const val WS_BLACKLIST_COOLDOWN_MS = 600_000L
         private const val RACE_DEADLINE_MS = 25_000L
@@ -284,7 +285,7 @@ class Router(
 
         /** First check whether the direct route is back, doubling up to the maximum. */
         private const val RECOVERY_CHECK_MS = 15_000L
-        private const val RECOVERY_CHECK_MAX_MS = 10 * 60_000L
+        private const val RECOVERY_CHECK_MAX_MS = 3 * 60_000L
 
         /** A DC nobody has asked for during this time is left alone. */
         private const val RECENT_MS = 10 * 60_000L

@@ -20,7 +20,7 @@ android {
         applicationId = "com.flowseal.tgwsproxy"
         minSdk = 21
         targetSdk = 34
-        versionCode = 13
+        versionCode = 14
         versionName = "1.13.0"
     }
 

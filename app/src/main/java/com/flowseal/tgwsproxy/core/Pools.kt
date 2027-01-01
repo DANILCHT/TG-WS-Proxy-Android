@@ -27,7 +27,7 @@ class WsPool(private val executor: ExecutorService) {
         const val REFILL_BACKOFF_INITIAL_MS = 1_000L
 
         /** Upstream waits up to an hour; a phone is back online much sooner than that. */
-        const val REFILL_BACKOFF_MAX_MS = 5 * 60_000L
+        const val REFILL_BACKOFF_MAX_MS = 2 * 60_000L
 
         /** Buckets nobody asked for during this time are left to run dry. */
         const val DEMAND_TTL_MS = 4 * 60_000L
