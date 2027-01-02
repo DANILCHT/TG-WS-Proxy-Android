@@ -1,3 +1,4 @@
+import org.gradle.api.tasks.testing.logging.TestExceptionFormat
 import java.util.Properties
 
 plugins {
@@ -69,6 +70,18 @@ android {
 
     testOptions {
         unitTests.isReturnDefaultValues = true
+        unitTests.all {
+            // Whether Telegram can be reached from this machine must not decide how
+            // a test ends, so they get nowhere but loopback: Java sends everything
+            // else through this SOCKS proxy, and nothing listens there. Only
+            // LiveRoutesTest is for the real servers.
+            if (System.getenv("TGWS_LIVE") != "1") {
+                it.systemProperty("socksProxyHost", "127.0.0.1")
+                it.systemProperty("socksProxyPort", "1")
+            }
+            // Or the log on GitHub shows where a test failed, but not why.
+            it.testLogging.exceptionFormat = TestExceptionFormat.FULL
+        }
     }
 
     packaging {

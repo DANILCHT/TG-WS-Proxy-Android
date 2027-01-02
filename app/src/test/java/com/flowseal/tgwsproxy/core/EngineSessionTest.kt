@@ -188,7 +188,10 @@ class EngineSessionTest {
         }
     }
 
-    /** With nothing better to offer the connection is kept a little longer, but not forever. */
+    /**
+     * With nothing better to offer the connection is kept a little longer, but not
+     * forever. Plain TCP to Telegram would be better: see testOptions in build.gradle.kts.
+     */
     @Test
     fun aSilentRelayIsGivenUpEvenWithoutAnAlternative() {
         relay.silent = true
