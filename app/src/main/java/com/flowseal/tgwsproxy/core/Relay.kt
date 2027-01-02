@@ -3,7 +3,6 @@ package com.flowseal.tgwsproxy.core
 import com.flowseal.tgwsproxy.net.RawWebSocket
 import com.flowseal.tgwsproxy.net.Tls
 import com.flowseal.tgwsproxy.net.WsHandshakeError
-import java.util.ArrayDeque
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 
@@ -65,6 +64,15 @@ class RelayEndpoint(
         else -> Tls.Verify.FULL
     }
 
+    /**
+     * Whether the TLS ClientHello towards this endpoint may be split. Never
+     * for a self-hosted relay: it exists for whitelist networks, and there the
+     * filter has to read the allowed SNI in the first packet; a split hello
+     * hides it and the flow is dropped as "not on the list". Workers keep the
+     * global setting (they are fought by blacklist DPI, where the split helps).
+     */
+    fun splitClientHello(globalSplit: Boolean): Boolean = cloudflare && globalSplit
+
     @Throws(Exception::class)
     fun connect(dst: String, dc: Int, timeoutMs: Int, bufferSize: Int, connectTimeoutMs: Int = timeoutMs): RawWebSocket =
         RawWebSocket.connect(
@@ -78,6 +86,7 @@ class RelayEndpoint(
             port = port,
             verify = verifyMode(),
             connectTimeoutMs = connectTimeoutMs,
+            splitFirstPacket = splitClientHello(Tls.fragmentByDefault),
         )
 
     override fun toString(): String = id
@@ -130,7 +139,7 @@ class RelayEndpoint(
         ): RelayEndpoint? {
             if (authority.isEmpty() || authority.contains('@')) return null
             val colon = authority.lastIndexOf(':')
-            val host = (if (colon >= 0) authority.substring(0, colon) else authority).lowercase()
+            val host = ProxyConfig.cleanDomain(if (colon >= 0) authority.substring(0, colon) else authority)
             val port = if (colon >= 0) {
                 authority.substring(colon + 1).toIntOrNull()?.takeIf { it in 1..65535 } ?: return null
             } else {
@@ -148,10 +157,10 @@ class RelayEndpoint(
                 if (pair.isEmpty()) continue
                 val eq = pair.indexOf('=')
                 val k = (if (eq >= 0) pair.substring(0, eq) else pair).lowercase()
-                val v = if (eq >= 0) java.net.URLDecoder.decode(pair.substring(eq + 1), "UTF-8") else ""
+                val v = if (eq >= 0) decode(pair.substring(eq + 1)) else ""
                 when (k) {
                     "ip", "addr" -> ip = v.takeIf { ProxyConfig.isIpv4(it) } ?: return null
-                    "sni" -> sni = v.lowercase().takeIf { ProxyConfig.isValidDomain(it) } ?: return null
+                    "sni" -> sni = ProxyConfig.cleanDomain(v).takeIf { ProxyConfig.isValidDomain(it) } ?: return null
                     "key", "token" -> key = v.takeIf { it.isNotEmpty() }
                     "verify", "insecure" -> {
                         val on = v !in setOf("0", "false", "no", "off")
@@ -175,6 +184,10 @@ class RelayEndpoint(
                 cloudflare = cloudflare,
             )
         }
+
+        /** A password may well contain a plus or a lone percent sign. */
+        private fun decode(value: String): String =
+            runCatching { java.net.URLDecoder.decode(value.replace("+", "%2B"), "UTF-8") }.getOrDefault(value)
 
         fun parseList(entries: List<String>, defaultSecure: Boolean = true): List<RelayEndpoint> {
             val out = LinkedHashMap<String, RelayEndpoint>()
@@ -231,11 +244,9 @@ class RelayPool(private val executor: ExecutorService) {
         const val PER_DC_LIMIT = 2
     }
 
-    private class Entry(val ws: RawWebSocket, val createdAt: Long, val endpoint: RelayEndpoint)
-
     class Pooled(val ws: RawWebSocket, val endpoint: RelayEndpoint)
 
-    private val idle = ConcurrentHashMap<Int, ArrayDeque<Entry>>()
+    private val idle = IdleSockets<Int, Pooled>(WS_POOL_MAX_AGE_MS, executor) { it.ws }
     private val refilling: MutableSet<Int> =
         java.util.Collections.newSetFromMap(ConcurrentHashMap<Int, Boolean>())
 
@@ -259,28 +270,15 @@ class RelayPool(private val executor: ExecutorService) {
     }
 
     fun get(dc: Int, dst: String, endpoints: List<RelayEndpoint>): Pooled? {
-        val now = System.currentTimeMillis()
-        val bucket = idle.getOrPut(dc) { ArrayDeque() }
-
-        while (true) {
-            val e = synchronized(bucket) { bucket.pollFirst() } ?: break
-            val age = now - e.createdAt
-            if (age > WS_POOL_MAX_AGE_MS || e.ws.isBroken) {
-                runCatching { executor.execute { runCatching { e.ws.close() } } }
-                continue
-            }
+        val hit = idle.take(dc)
+        if (hit != null) {
             Stats.cfPoolHits.incrementAndGet()
-            Logger.d(
-                "Relay pool hit DC$dc via ${e.endpoint} " +
-                    "(age=${age / 1000.0}s, left=${synchronized(bucket) { bucket.size }})"
-            )
-            scheduleRefill(dc, dst, endpoints)
-            return Pooled(e.ws, e.endpoint)
+            Logger.d("Relay pool hit DC$dc via ${hit.value.endpoint} (age=${hit.ageMs / 1000.0}s, left=${hit.left})")
+        } else {
+            Stats.cfPoolMisses.incrementAndGet()
         }
-
-        Stats.cfPoolMisses.incrementAndGet()
         scheduleRefill(dc, dst, endpoints)
-        return null
+        return hit?.value
     }
 
     /** Keeps a warm connection for [dc]; called once the relay route wins. */
@@ -297,24 +295,16 @@ class RelayPool(private val executor: ExecutorService) {
 
     private fun refill(dc: Int, dst: String, endpoints: List<RelayEndpoint>) {
         try {
-            if (stopped) return
-            val bucket = idle.getOrPut(dc) { ArrayDeque() }
-            val targetSize = minOf(config.poolSize, PER_DC_LIMIT)
-            val needed = targetSize - synchronized(bucket) { bucket.size }
-            if (needed <= 0) return
-
-            for (i in 0 until needed) {
-                if (stopped) break
+            val ticket = idle.ticket()
+            val limit = minOf(config.poolSize, PER_DC_LIMIT)
+            while (!stopped && idle.ticket() == ticket && idle.size(dc) < limit) {
                 val connected = connectOne(endpoints, dst, dc) ?: break
-                if (stopped) {
+                if (stopped || !idle.put(dc, connected, ticket, limit)) {
                     connected.ws.abort()
-                    break
-                }
-                synchronized(bucket) {
-                    bucket.addLast(Entry(connected.ws, System.currentTimeMillis(), connected.endpoint))
+                    return
                 }
             }
-            Logger.d("Relay pool refilled DC$dc: ${synchronized(bucket) { bucket.size }} ready")
+            Logger.d("Relay pool refilled DC$dc: ${idle.size(dc)} ready")
         } finally {
             refilling.remove(dc)
         }
@@ -408,25 +398,24 @@ class RelayPool(private val executor: ExecutorService) {
         Logger.i("Relay pool warmup started for ${targets.size} DC(s)")
     }
 
+    /** Drops the idle connections to [dc]. */
+    fun discard(dc: Int) = idle.clear(dc)
+
+    /** Closes connections that have been idle for too long. They are replaced on demand. */
+    fun sweep() {
+        idle.expire()
+    }
+
     /** Drops idle connections, e.g. after a network change; keeps running. */
     fun flush() {
-        for ((_, bucket) in idle) {
-            synchronized(bucket) {
-                while (true) {
-                    val e = bucket.pollFirst() ?: break
-                    runCatching { e.ws.abort() }
-                }
-            }
-        }
+        idle.flush()
         failedUntil.clear()
         lastWin.clear()
     }
 
+    /** Closes everything and opens nothing more until [warmup]. Spent daily quotas are remembered. */
     fun reset() {
         stopped = true
         flush()
-        idle.clear()
-        refilling.clear()
-        exhaustedUntil.clear()
     }
 }

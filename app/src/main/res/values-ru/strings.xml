@@ -19,7 +19,7 @@
     <string name="action_stop_proxy">Остановить прокси</string>
     <string name="action_open_telegram">Открыть в Telegram</string>
     <string name="action_copy_link">Скопировать ссылку</string>
-    <string name="action_save">Сохранить настройки</string>
+    <string name="action_save">Сохранить</string>
     <string name="action_regenerate_secret">Сгенерировать новый secret</string>
     <string name="action_copy_logs">Копировать логи</string>
     <string name="action_clear_logs">Очистить логи</string>
@@ -52,14 +52,14 @@
     <string name="field_host">IP-адрес прослушивания</string>
     <string name="hint_host">127.0.0.1 — только это устройство. 0.0.0.0 — доступен всей локальной сети.</string>
     <string name="field_port">Порт</string>
-    <string name="help_port">Любой свободный порт от 1 до 65535. В Telegram укажите такой же.</string>
+    <string name="help_port">Любой свободный порт от 1024 до 65535. В Telegram укажите такой же.</string>
     <string name="field_secret">Secret (32 hex-символа)</string>
     <string name="help_secret">Пароль, по которому Telegram подключается к прокси. Никому не сообщайте; после смены прокси нужно добавить заново.</string>
     <string name="field_dc_ip">Датацентры (DC:IP, через запятую)</string>
     <string name="hint_dc_ip">По умолчанию: 2:149.154.167.220, 4:149.154.167.220. Если не грузятся фото и видео — очистите поле.</string>
 
     <string name="field_tls_split">Разрезать TLS-рукопожатие</string>
-    <string name="help_tls_split">Первый пакет TLS-соединения уходит двумя частями, так что имя домена оказывается разрезано пополам. Обходит фильтры, которые смотрят только на первый пакет, — обычный случай на мобильном интернете. Соединения по обычному HTTP (порт 80) не режутся: на них это приводит к «заморозке» после ~32 КБ. Ничего не замедляет, можно держать включённым.</string>
+    <string name="help_tls_split">Первый пакет TLS-соединения уходит двумя частями, так что имя домена оказывается разрезано пополам. Обходит фильтры, которые смотрят только на первый пакет, — обычный случай на мобильном интернете. Соединения по обычному HTTP (порт 80) не режутся: на них это приводит к «заморозке» после ~32 КБ. Не режутся и соединения к своему relay: при белых списках сеть должна видеть разрешённое имя. Ничего не замедляет, можно держать включённым.</string>
     <string name="field_tls_split_delay">Пауза между частями, мс</string>
     <string name="help_tls_split_delay">0 — отправить обе части сразу. 10–50 мс помогает против фильтров, которые собирают пакеты вместе, но добавляет эту задержку к каждому новому соединению.</string>
     <string name="field_fronting_first">Сразу подставлять нейтральный домен</string>
@@ -103,13 +103,12 @@
     <string name="notif_channel_desc">Держит MTProto-прокси работающим в фоне</string>
     <string name="notif_channel_quiet_name">Статус прокси (тихо)</string>
     <string name="notif_channel_quiet_desc">Минимальное уведомление без счётчиков и кнопок</string>
-    <string name="notif_running">Прокси работает на %1$s:%2$d</string>
     <string name="notif_running_quiet">Прокси работает</string>
     <string name="notif_starting">Запуск прокси…</string>
-    <string name="notif_traffic">↑%1$s ↓%2$s · активных: %3$d</string>
+    <string name="notif_traffic">↑%1$s ↓%2$s · соединений: %3$d</string>
 
     <string name="field_quiet_notification">Тихое уведомление</string>
-    <string name="help_quiet_notification">Убирает счётчики и кнопку «Стоп», скрывает уведомление с экрана блокировки и сворачивает его в самый низ шторки. Совсем убрать его Android не позволяет: фоновый сервис без уведомления система выключает. Чтобы спрятать полностью, отключите уведомления в системных настройках — прокси продолжит работать, но система может останавливать его раньше.</string>
+    <string name="help_quiet_notification">Убирает счётчики и кнопки, скрывает уведомление с экрана блокировки и сворачивает его в самый низ шторки. Совсем убрать его Android не позволяет: фоновый сервис без уведомления система выключает. Чтобы спрятать полностью, отключите уведомления в системных настройках — прокси продолжит работать, но система может останавливать его раньше.</string>
     <string name="field_auto_update">Проверять обновления автоматически</string>
     <string name="help_auto_update">Раз в несколько часов в фоне спрашивает у GitHub, есть ли новая версия, даже когда приложение закрыто. Если GitHub заблокирован, проверка идёт через DNS-over-HTTPS и известные адреса GitHub.</string>
 
@@ -131,8 +130,8 @@
     <string name="msg_copied">Скопировано в буфер обмена</string>
     <string name="msg_no_telegram">Telegram не установлен</string>
     <string name="msg_logs_cleared">Логи очищены</string>
-    <string name="msg_secret_regenerated">Новый secret создан — сохраните, чтобы применить</string>
-    <string name="msg_notif_permission">Разрешение на уведомления нужно, чтобы прокси не выключался в фоне</string>
+    <string name="msg_secret_regenerated">Новый secret в поле. Сохраните его и добавьте прокси в Telegram заново</string>
+    <string name="msg_notif_permission">Без этого разрешения в шторке не будет ни состояния прокси, ни кнопок. Дать его можно в настройках уведомлений.</string>
 
     <string name="detail_stopped">Нажмите «Запустить», затем добавьте прокси в Telegram</string>
 
@@ -166,4 +165,76 @@
     <string name="update_notif_failed_title">Не удалось обновиться до %1$s</string>
     <string name="update_installing">Установка…</string>
     <string name="stat_route_ms">%1$s · %2$d мс</string>
+
+    <!-- Together with Telegram -->
+    <string name="section_telegram">Вместе с Telegram</string>
+    <string name="field_auto_on">Включать, когда открываю Telegram</string>
+    <string name="help_auto_on">Прокси ждёт в фоне и включается, как только Telegram появится на экране. Ожидание почти не тратит заряд. Уведомление в шторке остаётся: без него Android закроет приложение. В самом Telegram прокси должен быть включён.</string>
+    <string name="field_auto_off">Выключать, когда выхожу из Telegram</string>
+    <string name="help_auto_off">Звонки, музыка и передача файлов не прерываются. Пока прокси выключен, Telegram не получает через него сообщения; push-уведомления приходят как обычно.</string>
+    <string name="field_auto_off_delay">Выключать через</string>
+    <string name="delay_none">сразу</string>
+    <string name="delay_15s">15 с</string>
+    <string name="delay_1m">1 мин</string>
+    <string name="delay_5m">5 мин</string>
+    <string name="hint_auto_off_only">После этого прокси придётся запускать вручную. Чтобы он включался сам, включите и первый переключатель.</string>
+    <string name="usage_access_missing">Без доступа к истории использования приложение не видит, открыт ли Telegram. Прокси включится от любого подключения Telegram, даже фонового, и выключится, только когда Telegram сам закроет все соединения.</string>
+    <string name="usage_access_title">Доступ к истории использования</string>
+    <string name="usage_access_body">Только так приложение может узнать, что Telegram открыт. Android покажет список приложений: найдите в нём TG WS Proxy и включите доступ.\n\nПриложение смотрит только на то, что сейчас на экране. Эти данные никуда не записываются и не отправляются.</string>
+    <string name="usage_access_restricted">Если переключатель не нажимается: откройте системную страницу приложения, нажмите ⋮ в углу и выберите «Разрешить ограниченные настройки».</string>
+    <string name="action_grant_access">Дать доступ</string>
+    <string name="action_open_settings">Открыть настройки</string>
+    <string name="action_not_now">Не сейчас</string>
+    <string name="battery_restricted">Android может закрыть приложение в фоне, и тогда ждать Telegram будет некому. Разрешите ему работать без ограничений.</string>
+    <string name="action_allow_background">Разрешить работу в фоне</string>
+    <string name="field_keep_awake">Не давать телефону засыпать</string>
+    <string name="help_keep_awake">Заметно расходует заряд. Нужно, только если при выключенном экране сообщения приходят с опозданием.</string>
+    <string name="action_add_tile">Добавить кнопку в шторку</string>
+    <string name="tile_label">TG-прокси</string>
+    <string name="msg_tile_manual">Потяните шторку вниз, нажмите карандаш и перетащите «TG-прокси» к остальным кнопкам</string>
+
+    <!-- State -->
+    <string name="status_standby">Ждёт Telegram</string>
+    <string name="status_starting">Запускается…</string>
+    <string name="action_turn_on">Включить</string>
+    <string name="action_turn_on_now">Включить сейчас</string>
+    <string name="action_do_not_wait">Не ждать</string>
+    <string name="detail_standby">Включится, когда вы откроете Telegram</string>
+    <string name="detail_active">Telegram подключается к %1$s:%2$d</string>
+    <string name="detail_active_lan">Этот телефон: 127.0.0.1:%2$d\nДругие устройства в локальной сети: %1$s:%2$d</string>
+    <string name="notif_standby">Прокси ждёт Telegram</string>
+    <string name="notif_problem">Прокси недоступен</string>
+    <string name="notif_not_started">Прокси не запустился</string>
+
+    <!-- Problems -->
+    <string name="error_port_busy">Порт %1$d занят другим приложением. Укажите другой в разделе «Подключение MTProto» и добавьте прокси в Telegram заново.</string>
+    <string name="error_port_forbidden">Android не разрешает приложениям порт %1$d. Выберите порт от 1024.</string>
+    <string name="error_host_foreign">У этого устройства нет адреса %1$s. Укажите 127.0.0.1 или 0.0.0.0.</string>
+    <string name="error_start">Не удалось запустить прокси: %1$s</string>
+    <string name="error_background">Android не дал запустить прокси. Попробуйте ещё раз, не закрывая приложение.</string>
+    <string name="bad_host">Адрес прослушивания должен быть IPv4, например 127.0.0.1</string>
+    <string name="bad_port">Порт должен быть числом от 1 до 65535</string>
+    <string name="bad_secret">Secret должен состоять из 32 символов 0–9 и a–f</string>
+    <string name="bad_dc_ip">Неверный датацентр «%1$s». Нужен формат 2:149.154.167.220</string>
+    <string name="bad_domain">Неверное имя домена: %1$s</string>
+    <string name="bad_split_delay">Пауза между частями TLS должна быть от 0 до %1$d мс</string>
+    <string name="bad_relay">Неверный адрес relay: %1$s</string>
+    <string name="bad_relay_first">Для «Relay в приоритете» укажите хотя бы один relay или Worker</string>
+    <string name="bad_no_cf_domain">Укажите хотя бы один свой домен Cloudflare или выключите этот переключатель</string>
+    <string name="bad_no_cf_worker">Укажите хотя бы один домен Cloudflare Worker или выключите этот переключатель</string>
+    <string name="bad_pool_size">Размер пула должен быть от 0 до %1$d</string>
+    <string name="bad_buf">Буфер сокета должен быть от %1$d до %2$d КБ</string>
+    <string name="diagnostics_failed">Проверка не удалась: %1$s</string>
+
+    <!-- Form -->
+    <string name="msg_unsaved">Не сохранено</string>
+    <string name="action_discard">Отменить</string>
+    <string name="section_open">раскрыт</string>
+    <string name="section_folded">свёрнут</string>
+    <string name="msg_tile_there">Кнопка уже есть в шторке</string>
+    <string name="msg_no_such_screen">В этой прошивке нет такого экрана настроек</string>
+    <string name="msg_saved_link">Сохранено. Адрес или secret изменились — добавьте прокси в Telegram заново</string>
+    <string name="notif_killed">Android остановил прокси</string>
+    <string name="notif_killed_text">Нажмите, чтобы запустить снова. Чтобы это не повторялось, разрешите приложению работу в фоне.</string>
+    <string name="first_run_telegram">В карточке «Вместе с Telegram» можно сделать так, чтобы прокси сам включался при входе в Telegram и выключался при выходе.</string>
 </resources>

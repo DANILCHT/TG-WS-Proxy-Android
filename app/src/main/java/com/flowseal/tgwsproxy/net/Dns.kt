@@ -9,10 +9,14 @@ import java.net.InetAddress
 import java.net.UnknownHostException
 import java.util.concurrent.Callable
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.ExecutorCompletionService
 import java.util.concurrent.Executors
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Host name resolution for upstream connections.
@@ -24,7 +28,8 @@ import java.util.concurrent.TimeUnit
  * When the system resolver fails, times out, or returns an obviously bogus
  * answer (loopback, private ranges, 0.0.0.0 — a common way to "block" a name),
  * the name is resolved over DNS-over-HTTPS. DoH servers are contacted by IP, so
- * this does not depend on the system resolver at all.
+ * this does not depend on the system resolver at all. When nobody answers, the
+ * last answer that is known for the name is used however old it is.
  */
 object Dns {
 
@@ -48,6 +53,17 @@ object Dns {
     private const val FALLBACK_TTL_MS = 60_000L
 
     private val cache = ConcurrentHashMap<String, Entry>()
+
+    /** The last good answer per name, kept across [clear] for when every resolver fails. */
+    private val lastKnown = ConcurrentHashMap<String, List<InetAddress>>()
+
+    /** Lookups going on now: the attempts of one race often want the same name at once. */
+    private val inFlight = ConcurrentHashMap<String, FutureTask<List<InetAddress>>>()
+
+    /** Counts [clear] calls, so that a lookup started on the old network is not cached on the new one. */
+    private val epoch = AtomicInteger()
+
+    private const val MAX_WAIT_MS = SYSTEM_TIMEOUT_MS + DOH_TIMEOUT_MS + 2_000
 
     private val executor = Executors.newCachedThreadPool(object : ThreadFactory {
         override fun newThread(r: Runnable): Thread =
@@ -88,7 +104,23 @@ object Dns {
         return CLOUDFLARE_V4.any { (net, mask) -> (v and mask) == net }
     }
 
-    fun clear() = cache.clear()
+    /** Forgets every answer, e.g. because the network changed. */
+    fun clear() {
+        epoch.incrementAndGet()
+        cache.clear()
+        inFlight.clear()
+    }
+
+    /**
+     * Connecting to [addr] failed: the other addresses of [host] go first from
+     * now on. Networks often block single Cloudflare addresses.
+     */
+    fun demote(host: String, addr: InetAddress) {
+        val key = host.lowercase()
+        val entry = cache[key] ?: return
+        if (entry.addrs.size < 2 || entry.addrs.last() == addr || addr !in entry.addrs) return
+        cache.replace(key, entry, Entry(entry.addrs - addr + addr, entry.at, entry.ttlMs))
+    }
 
     /**
      * Resolves [host] to IPv4 addresses. [systemLookup] performs the platform
@@ -98,8 +130,40 @@ object Dns {
     fun resolve(host: String, systemLookup: (String) -> Array<InetAddress>): List<InetAddress> {
         if (ProxyConfig.isIpv4(host)) return listOf(InetAddress.getByName(host))
         val key = host.lowercase()
+        fresh(key)?.let { return it }
+
+        val mine = FutureTask { lookup(host, key, systemLookup) }
+        val running = inFlight.putIfAbsent(key, mine)
+        if (running == null) {
+            try {
+                mine.run()
+            } finally {
+                inFlight.remove(key, mine)
+            }
+        }
+        try {
+            return (running ?: mine).get(MAX_WAIT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: ExecutionException) {
+            throw (e.cause as? UnknownHostException) ?: UnknownHostException("$host: ${e.cause}")
+        } catch (e: TimeoutException) {
+            throw UnknownHostException("$host: the lookup timed out")
+        }
+    }
+
+    private fun fresh(key: String): List<InetAddress>? =
+        cache[key]?.takeIf { System.currentTimeMillis() - it.at in 0 until it.ttlMs }?.addrs
+
+    private fun lookup(
+        host: String,
+        key: String,
+        systemLookup: (String) -> Array<InetAddress>,
+    ): List<InetAddress> {
+        fresh(key)?.let { return it }
         val now = System.currentTimeMillis()
-        cache[key]?.let { if (now - it.at < it.ttlMs) return it.addrs }
+        val started = epoch.get()
+        fun keep(addrs: List<InetAddress>, ttlMs: Long = TTL_MS) {
+            if (epoch.get() == started) cache[key] = Entry(addrs, now, ttlMs)
+        }
 
         val system = runCatching {
             executor.submit(Callable { systemLookup(host) })
@@ -111,7 +175,8 @@ object Dns {
         val wantCf = runCatching { expectCloudflare(key) }.getOrDefault(false)
         val good = if (wantCf) usable.filter { isCloudflare(it) } else usable
         if (good.isNotEmpty()) {
-            cache[key] = Entry(good, now)
+            keep(good)
+            remember(key, good)
             return good
         }
 
@@ -123,7 +188,8 @@ object Dns {
                     "DNS: $host resolved over DoH (system answer: ${system.size} " +
                         "${if (wantCf) "not Cloudflare" else "unusable"})"
                 )
-                cache[key] = Entry(dohGood, now)
+                keep(dohGood)
+                remember(key, dohGood)
                 return dohGood
             }
             if (doh.isNotEmpty() && usable.isEmpty()) return doh
@@ -132,11 +198,26 @@ object Dns {
         // Nothing better: a public non-Cloudflare answer is still worth a try,
         // and a private one may be legitimate (a relay on a LAN); else fail.
         if (usable.isNotEmpty()) {
-            cache[key] = Entry(usable, now, FALLBACK_TTL_MS)
+            keep(usable, FALLBACK_TTL_MS)
             return usable
         }
         if (system.isNotEmpty()) return system
+        lastKnown[key]?.let {
+            Logger.d("DNS: nobody answers for $host, using the last known address")
+            return it
+        }
         throw UnknownHostException(host)
+    }
+
+    private fun remember(key: String, addrs: List<InetAddress>) {
+        val real = addrs.filterNot { isFakeIp(it) }
+        if (real.isNotEmpty()) lastKnown[key] = real
+    }
+
+    /** 198.18.0.0/15, which VPN apps hand out as placeholders that mean nothing outside the tunnel. */
+    private fun isFakeIp(a: InetAddress): Boolean {
+        val b = a.address
+        return b.size == 4 && (b[0].toInt() and 0xFF) == 198 && (b[1].toInt() and 0xFE) == 18
     }
 
     private fun isPublic(a: InetAddress): Boolean =

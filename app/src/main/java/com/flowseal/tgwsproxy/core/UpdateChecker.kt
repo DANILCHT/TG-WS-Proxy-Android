@@ -108,6 +108,14 @@ object UpdateChecker {
     fun normalize(tag: String): String =
         tag.trim().removePrefix("v").removePrefix("V").trim()
 
+    /** As many whole lines of the release [notes] as fit into a dialog. */
+    fun excerpt(notes: String, max: Int = 1_500): String {
+        val text = notes.trim()
+        if (text.length <= max) return text
+        val end = text.lastIndexOf('\n', max)
+        return text.take(if (end > 0) end else max).trimEnd() + "\n…"
+    }
+
     private fun versionParts(v: String): List<Int> =
         normalize(v)
             .split('.', '-', '+', '_')

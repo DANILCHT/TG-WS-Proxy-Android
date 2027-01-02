@@ -102,11 +102,29 @@ class CfModesTest {
 
     @Test
     fun frozenTlsSessionShape() {
-        assertTrue(CfModes.looksFrozen(downBytes = 16_000, upBytes = 3_000, durationMs = 20_000))
-        assertFalse(CfModes.looksFrozen(downBytes = 0, upBytes = 3_000, durationMs = 20_000))
-        assertFalse(CfModes.looksFrozen(downBytes = 500_000, upBytes = 3_000, durationMs = 20_000))
-        assertFalse(CfModes.looksFrozen(downBytes = 16_000, upBytes = 3_000, durationMs = 600_000))
-        assertFalse(CfModes.looksFrozen(downBytes = 16_000, upBytes = 0, durationMs = 20_000))
+        assertTrue(CfModes.looksFrozen(downBytes = 16_000, durationMs = 20_000, unansweredMs = 12_000))
+        assertFalse(CfModes.looksFrozen(downBytes = 0, durationMs = 20_000, unansweredMs = 12_000))
+        assertFalse(CfModes.looksFrozen(downBytes = 500_000, durationMs = 20_000, unansweredMs = 12_000))
+        assertFalse(CfModes.looksFrozen(downBytes = 16_000, durationMs = 600_000, unansweredMs = 12_000))
+        // A short session that Telegram ended after its last request was answered.
+        assertFalse(CfModes.looksFrozen(downBytes = 16_000, durationMs = 20_000, unansweredMs = 0))
+        assertFalse(CfModes.looksFrozen(downBytes = 16_000, durationMs = 20_000, unansweredMs = 300))
+    }
+
+    private fun session(up: Long, down: Long, ms: Long, end: Bridge.End, unanswered: Long = 0) =
+        Bridge.Session(up, down, ms, end, "test", unanswered)
+
+    @Test
+    fun onlyTheNetworkFreezesSessions() {
+        val client = Bridge.End.CLIENT
+        assertTrue(CfModes.frozen(tls = true, session(3_000, 16_000, 20_000, client, unanswered = 12_000)))
+        assertTrue(CfModes.frozen(tls = false, session(32_000, 0, 5_800, client, unanswered = 5_800)))
+        assertTrue(CfModes.frozen(tls = false, session(3_000, 9_000, 14_000, Bridge.End.DEAD, unanswered = 11_000)))
+        // The 16 KB limit is about TLS.
+        assertFalse(CfModes.frozen(tls = false, session(3_000, 16_000, 20_000, client, unanswered = 12_000)))
+        assertFalse(CfModes.frozen(tls = true, session(3_000, 9_000_000, 14_000, Bridge.End.DEAD, unanswered = 11_000)))
+        // Closed by the proxy itself: says nothing about the network.
+        assertFalse(CfModes.frozen(tls = true, session(32_000, 0, 5_800, Bridge.End.CLOSED, unanswered = 5_800)))
     }
 
     /** Numbers from a real 1.12.0 log on a home Wi-Fi (HTTP Host split on). */

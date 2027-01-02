@@ -167,4 +167,55 @@ class MsgSplitterTest {
         assertTrue(flushed[0].contentEquals(partial))
         assertTrue(splitter.flush().isEmpty())
     }
+
+    /** Random packets of every size class in random chunks: one part per packet, nothing lost. */
+    @Test
+    fun everyPacketIsOnePartWhateverTheChunks() {
+        val rnd = java.util.Random(20261231)
+        val protos = listOf(
+            Const.PROTO_ABRIDGED_INT, Const.PROTO_INTERMEDIATE_INT, Const.PROTO_PADDED_INTERMEDIATE_INT,
+        )
+        repeat(60) { round ->
+            val proto = protos[round % protos.size]
+            val packets = List(1 + rnd.nextInt(12)) {
+                val words = when (rnd.nextInt(4)) {
+                    0 -> 1 + rnd.nextInt(3)
+                    1 -> 0x7D + rnd.nextInt(4) // around the limit of the short header
+                    2 -> 1 + rnd.nextInt(2_000)
+                    else -> 1 + rnd.nextInt(40)
+                }
+                val payload = ByteArray(words * 4).also { rnd.nextBytes(it) }
+                val packet = if (proto == Const.PROTO_ABRIDGED_INT) abridged(payload) else intermediate(payload)
+                // Every now and then the client asks for a quick ack with the top bit.
+                if (rnd.nextInt(3) == 0) {
+                    val at = if (proto == Const.PROTO_ABRIDGED_INT) 0 else 3
+                    packet[at] = (packet[at].toInt() or 0x80).toByte()
+                }
+                packet
+            }
+            val total = packets.sumOf { it.size }
+            val sizes = ArrayList<Int>()
+            var left = total
+            while (left > 0) {
+                val n = minOf(left, 1 + rnd.nextInt(if (rnd.nextBoolean()) 7 else 5_000))
+                sizes.add(n)
+                left -= n
+            }
+            val r = split(proto, packets, chunkSizes = sizes)
+            assertEquals("round $round", packets.map { it.size }, r.parts.map { it.size })
+            assertTrue("round $round", join(r.parts).contentEquals(r.stream))
+            assertTrue(r.splitter.flush().isEmpty())
+        }
+    }
+
+    @Test
+    fun anImpossibleLengthPassesEverythingThrough() {
+        val init = relayInit()
+        val splitter = MsgSplitter(init, Const.PROTO_INTERMEDIATE_INT)
+        // 1 GB: not MTProto. Holding the data back until it is complete would freeze the connection.
+        val stream = encryptor(init).update(byteArrayOf(0, 0, 0, 0x40) + ByteArray(50))
+        val parts = splitter.split(stream, 0, 2) + splitter.split(stream, 2, 30) + splitter.split(stream, 32, 22)
+        assertTrue(join(parts).contentEquals(stream))
+        assertTrue(splitter.flush().isEmpty())
+    }
 }

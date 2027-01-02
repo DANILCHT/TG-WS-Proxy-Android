@@ -1,10 +1,7 @@
 package com.flowseal.tgwsproxy.core
 
 import com.flowseal.tgwsproxy.net.DataStream
-import com.flowseal.tgwsproxy.net.RawWebSocket
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.ScheduledThreadPoolExecutor
-import java.util.concurrent.TimeUnit
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
@@ -27,18 +24,34 @@ class CryptoCtx(
  * Splits a TCP stream into individual MTProto transport packets so each one can
  * be sent as its own WebSocket frame. Port of bridge.py::MsgSplitter.
  *
- * It keeps two parallel buffers: the ciphertext that will actually be forwarded
- * and the plaintext used only to read packet lengths.
+ * The stream is decrypted only to read the packet lengths; what comes out is
+ * the ciphertext.
  */
 class MsgSplitter(relayInit: ByteArray, private val proto: Int) {
+
+    private companion object {
+        /**
+         * Telegram's own limits are 1 MB per message and 512 KB per file part.
+         * A bigger length means this is not the framing it claims to be.
+         */
+        const val MAX_PACKET = 4 * 1024 * 1024
+    }
 
     private val dec: Crypto.CtrStream = Crypto.CtrStream(
         relayInit.copyOfRange(8, 40),
         relayInit.copyOfRange(40, 56),
     ).also { it.skip(64) }
 
-    private var cipherBuf = ByteArray(0)
-    private var plainBuf = ByteArray(0)
+    /** Ciphertext of the packet that is not complete yet. */
+    private val started = ByteArrayOutputStream()
+
+    /** Plaintext header of that packet. */
+    private val header = ByteArray(4)
+    private var headerLen = 0
+
+    /** Payload bytes it still needs; only meaningful once the header is complete. */
+    private var payloadLeft = 0
+
     private var disabled = false
 
     fun split(chunk: ByteArray): List<ByteArray> = split(chunk, 0, chunk.size)
@@ -47,97 +60,71 @@ class MsgSplitter(relayInit: ByteArray, private val proto: Int) {
         if (len == 0) return emptyList()
         if (disabled) return listOf(chunk.copyOfRange(off, off + len))
 
-        cipherBuf = concat(cipherBuf, chunk, off, len)
-        plainBuf = concat(plainBuf, dec.update(chunk, off, len))
-
+        val plain = dec.update(chunk, off, len)
         val parts = ArrayList<ByteArray>(4)
-        var offset = 0
-        val bufLen = cipherBuf.size
-        while (offset < bufLen) {
-            val packetLen = nextPacketLen(offset, bufLen - offset) ?: break
-            if (packetLen <= 0) {
-                parts.add(cipherBuf.copyOfRange(offset, bufLen))
-                offset = bufLen
-                disabled = true
-                break
+        var start = 0 // first byte of the chunk that is in no part yet
+        var p = 0
+        while (p < len) {
+            if (payloadLeft == 0) {
+                header[headerLen++] = plain[p++]
+                val size = payloadLen() ?: continue
+                if (size !in 1..MAX_PACKET) {
+                    disabled = true
+                    parts.add(finish(chunk, off + start, len - start))
+                    return parts
+                }
+                payloadLeft = size
+            } else {
+                val n = minOf(payloadLeft, len - p)
+                payloadLeft -= n
+                p += n
+                if (payloadLeft == 0) {
+                    parts.add(finish(chunk, off + start, p - start))
+                    start = p
+                    headerLen = 0
+                }
             }
-            parts.add(cipherBuf.copyOfRange(offset, offset + packetLen))
-            offset += packetLen
         }
-
-        if (offset > 0) {
-            cipherBuf = cipherBuf.copyOfRange(offset, cipherBuf.size)
-            plainBuf = plainBuf.copyOfRange(offset, plainBuf.size)
-        }
+        if (start < len) started.write(chunk, off + start, len - start)
         return parts
     }
 
-    fun flush(): List<ByteArray> {
-        if (cipherBuf.isEmpty()) return emptyList()
-        val tail = cipherBuf
-        cipherBuf = ByteArray(0)
-        plainBuf = ByteArray(0)
-        return listOf(tail)
+    /** The incomplete packet, for when the client hangs up in the middle of it. */
+    fun flush(): List<ByteArray> =
+        if (started.size() == 0) emptyList() else listOf(started.toByteArray()).also { started.reset() }
+
+    /** What was collected so far plus the given bytes. */
+    private fun finish(chunk: ByteArray, off: Int, len: Int): ByteArray {
+        if (started.size() == 0) return chunk.copyOfRange(off, off + len)
+        started.write(chunk, off, len)
+        return started.toByteArray().also { started.reset() }
     }
 
-    /** null = need more bytes, 0 = give up and pass through, >0 = packet size. */
-    private fun nextPacketLen(offset: Int, avail: Int): Int? {
-        if (avail <= 0) return null
-        return when (proto) {
-            Const.PROTO_ABRIDGED_INT -> nextAbridgedLen(offset, avail)
-            Const.PROTO_INTERMEDIATE_INT,
-            Const.PROTO_PADDED_INTERMEDIATE_INT -> nextIntermediateLen(offset, avail)
-            else -> 0
+    /** Payload length from the header read so far; null = it is not complete, 0 = give up. */
+    private fun payloadLen(): Int? = when (proto) {
+        Const.PROTO_ABRIDGED_INT -> {
+            // The top bit asks for a quick ack and is not part of the length.
+            val first = header[0].toInt() and 0x7F
+            when {
+                first != 0x7F -> first * 4
+                headerLen < 4 -> null
+                else -> (byteAt(1) or (byteAt(2) shl 8) or (byteAt(3) shl 16)) * 4
+            }
         }
+
+        Const.PROTO_INTERMEDIATE_INT, Const.PROTO_PADDED_INTERMEDIATE_INT ->
+            if (headerLen < 4) null
+            else byteAt(0) or (byteAt(1) shl 8) or (byteAt(2) shl 16) or ((byteAt(3) and 0x7F) shl 24)
+
+        else -> 0
     }
 
-    private fun nextAbridgedLen(offset: Int, avail: Int): Int? {
-        val first = plainBuf[offset].toInt() and 0xFF
-        val payloadLen: Int
-        val headerLen: Int
-        if (first == 0x7F || first == 0xFF) {
-            if (avail < 4) return null
-            payloadLen = (((plainBuf[offset + 1].toInt() and 0xFF)) or
-                ((plainBuf[offset + 2].toInt() and 0xFF) shl 8) or
-                ((plainBuf[offset + 3].toInt() and 0xFF) shl 16)) * 4
-            headerLen = 4
-        } else {
-            payloadLen = (first and 0x7F) * 4
-            headerLen = 1
-        }
-        if (payloadLen <= 0) return 0
-        val packetLen = headerLen + payloadLen
-        if (avail < packetLen) return null
-        return packetLen
-    }
-
-    private fun nextIntermediateLen(offset: Int, avail: Int): Int? {
-        if (avail < 4) return null
-        var v = 0L
-        for (i in 0 until 4) {
-            v = v or ((plainBuf[offset + i].toLong() and 0xFF) shl (8 * i))
-        }
-        val payloadLen = (v and 0x7FFFFFFFL).toInt()
-        if (payloadLen <= 0) return 0
-        val packetLen = 4 + payloadLen
-        if (avail < packetLen) return null
-        return packetLen
-    }
-
-    private fun concat(a: ByteArray, b: ByteArray): ByteArray = concat(a, b, 0, b.size)
-
-    private fun concat(a: ByteArray, b: ByteArray, off: Int, len: Int): ByteArray {
-        if (a.isEmpty()) return b.copyOfRange(off, off + len)
-        val out = ByteArray(a.size + len)
-        System.arraycopy(a, 0, out, 0, a.size)
-        System.arraycopy(b, off, out, a.size, len)
-        return out
-    }
+    private fun byteAt(i: Int): Int = header[i].toInt() and 0xFF
 }
 
 /**
  * Bidirectional relay with re-encryption between the local client socket and an
- * upstream transport. Port of bridge.py::bridge_ws_reencrypt /
+ * upstream [Link]. Port of bridge.py::bridge_ws_reencrypt /
  * _bridge_tcp_reencrypt.
  *
  * The downstream direction runs on a helper thread, the upstream direction on
@@ -147,181 +134,143 @@ object Bridge {
 
     private const val CHUNK = 65536
 
-    /** Outcome of one relayed session, used to spot routes that connect but carry nothing. */
-    class Session(val upBytes: Long, val downBytes: Long, val durationMs: Long, val reason: String)
+    /** How a session ended. */
+    enum class End(val text: String) {
+        CLIENT("client"),
+        UPSTREAM("upstream"),
 
-    private val keepalive = ScheduledThreadPoolExecutor(1) { r ->
-        Thread(r, "ws-keepalive").apply { isDaemon = true }
-    }.apply { removeOnCancelPolicy = true }
+        /** The watchdog found no life on the Telegram side. */
+        DEAD("dead"),
 
-    /**
-     * Pings [ws] whenever nothing was sent for [intervalMs]. Checked every
-     * half interval, so the longest silence is 1.5x [intervalMs].
-     */
-    private fun startKeepalive(ws: RawWebSocket, intervalMs: Long): ScheduledFuture<*>? {
-        if (intervalMs <= 0) return null
-        val idleNanos = intervalMs * 1_000_000L
-        val check = (intervalMs / 2).coerceAtLeast(1_000L)
-        return runCatching {
-            keepalive.scheduleWithFixedDelay({
-                if (!ws.closed && System.nanoTime() - ws.lastSendNanos >= idleNanos) {
-                    runCatching { ws.ping() }
-                }
-            }, check, check, TimeUnit.MILLISECONDS)
-        }.getOrNull()
+        /** Closed by the proxy itself: it was stopped or the network changed. */
+        CLOSED("closed"),
     }
 
-    fun bridgeWsReencrypt(
+    /** Outcome of one relayed session, used to spot routes that connect but carry nothing. */
+    class Session(
+        val upBytes: Long,
+        val downBytes: Long,
+        val durationMs: Long,
+        val end: End,
+        val reason: String,
+        /** Silence before the end with data waiting for an answer, ms; 0 = everything was answered. */
+        val unansweredMs: Long = 0,
+    )
+
+    private class Cause(val end: End, val reason: String)
+
+    /**
+     * [splitter] cuts the client's stream into messages (one WebSocket frame
+     * each); without it the bytes go out as they come. [onFirstAnswer] is called
+     * once, when Telegram's first bytes arrive.
+     */
+    fun run(
         client: DataStream,
-        ws: RawWebSocket,
+        link: Link,
         label: String,
         ctx: CryptoCtx,
-        dc: Int?,
-        isMedia: Boolean,
         splitter: MsgSplitter?,
-        keepaliveMs: Long = 0L,
+        watch: Sessions.Session,
+        onFirstAnswer: () -> Unit = {},
     ): Session {
-        val dcTag = if (dc != null) "DC$dc${if (isMedia) "m" else ""}" else "DC?"
-
         val upBytes = AtomicLong()
         val downBytes = AtomicLong()
-        val upPackets = AtomicLong()
-        val downPackets = AtomicLong()
-        val reason = AtomicReference("normal")
+        val cause = AtomicReference<Cause?>(null)
         val startTime = System.nanoTime()
-        val pinger = startKeepalive(ws, keepaliveMs)
+
+        // The first one counts: closing one side makes the other one fail too.
+        fun ended(end: End, reason: String) {
+            val v = watch.verdict
+            val why = if (v == null) Cause(end, reason) else Cause(if (v.dead) End.DEAD else End.CLOSED, v.reason)
+            cause.compareAndSet(null, why)
+        }
 
         val downThread = Thread({
             try {
                 while (true) {
-                    val data = ws.recv()
-                    if (data == null) {
-                        reason.compareAndSet("normal", "upstream: ws_close")
+                    val data = try {
+                        link.receive()
+                    } catch (e: Exception) {
+                        ended(End.UPSTREAM, describe(e))
                         break
                     }
+                    if (data == null) {
+                        ended(End.UPSTREAM, "closed")
+                        break
+                    }
+                    watch.received()
+                    if (data.isEmpty()) continue
                     Stats.bytesDown.addAndGet(data.size.toLong())
-                    downBytes.addAndGet(data.size.toLong())
-                    downPackets.incrementAndGet()
-                    val plain = ctx.tgDec.update(data)
-                    client.write(ctx.cltEnc.update(plain))
-                    client.flush()
+                    if (downBytes.getAndAdd(data.size.toLong()) == 0L) onFirstAnswer()
+                    val out = ctx.cltEnc.update(ctx.tgDec.update(data))
+                    try {
+                        client.write(out)
+                        client.flush()
+                    } catch (e: Exception) {
+                        ended(End.CLIENT, describe(e))
+                        break
+                    }
                 }
-            } catch (e: java.net.SocketTimeoutException) {
-                reason.compareAndSet("normal", "upstream: timeout")
-            } catch (e: java.io.EOFException) {
-                reason.compareAndSet("normal", "upstream: tcp_reset")
-            } catch (e: Exception) {
-                reason.compareAndSet("normal", "upstream: ${e.javaClass.simpleName}")
-                Logger.d("[$label] ws->tcp ended: $e")
             } finally {
                 runCatching { client.close() }
             }
-        }, "ws-down")
+        }, "session-down")
         downThread.isDaemon = true
         downThread.start()
 
         val buf = ByteArray(CHUNK)
+        val unanswered: Long
         try {
             while (true) {
-                val n = client.read(buf, 0, CHUNK)
-                if (n <= 0) {
-                    // Telegram closed its side; without this the down thread's
-                    // "Socket closed" would be blamed on the upstream.
-                    reason.compareAndSet("normal", "client: closed")
-                    if (splitter != null) {
-                        val tail = splitter.flush()
-                        if (tail.isNotEmpty()) ws.send(tail[0])
-                    }
+                val n = try {
+                    client.read(buf, 0, CHUNK)
+                } catch (e: Exception) {
+                    ended(End.CLIENT, describe(e))
+                    break
+                }
+                if (n < 0) {
+                    ended(End.CLIENT, "closed")
+                    splitter?.flush()?.let { if (it.isNotEmpty()) runCatching { link.send(it) } }
                     break
                 }
                 Stats.bytesUp.addAndGet(n.toLong())
                 upBytes.addAndGet(n.toLong())
-                upPackets.incrementAndGet()
-                val plain = ctx.cltDec.update(buf, 0, n)
-                val enc = ctx.tgEnc.update(plain)
-                if (splitter != null) {
-                    val parts = splitter.split(enc)
-                    if (parts.isEmpty()) continue
-                    if (parts.size > 1) ws.sendBatch(parts) else ws.send(parts[0])
-                } else {
-                    ws.send(enc)
+                val enc = ctx.tgEnc.update(ctx.cltDec.update(buf, 0, n))
+                val parts = splitter?.split(enc) ?: listOf(enc)
+                if (parts.isEmpty()) continue
+                watch.sending(n)
+                try {
+                    link.send(parts)
+                } catch (e: Exception) {
+                    ended(End.UPSTREAM, describe(e))
+                    break
                 }
             }
-        } catch (e: java.io.EOFException) {
-            reason.compareAndSet("normal", "client: eof")
-        } catch (e: Exception) {
-            reason.compareAndSet("normal", "client: ${e.javaClass.simpleName}")
-            Logger.d("[$label] tcp->ws ended: $e")
         } finally {
-            pinger?.cancel(false)
-            runCatching { ws.close() }
+            unanswered = watch.unansweredMs()
+            runCatching { link.close() }
             runCatching { client.close() }
-            downThread.join(2_000)
-            val elapsed = (System.nanoTime() - startTime) / 1_000_000_000.0
-            Logger.i(
-                "[$label] $dcTag WS session closed (${reason.get()}): " +
-                    "^${Const.humanBytes(upBytes.get())} (${upPackets.get()} pkts) " +
-                    "v${Const.humanBytes(downBytes.get())} (${downPackets.get()} pkts) " +
-                    String.format(java.util.Locale.US, "in %.1fs", elapsed)
-            )
+            runCatching { downThread.join(2_000) }
         }
-        return Session(
+
+        val why = cause.get() ?: Cause(End.CLIENT, "closed")
+        val session = Session(
             upBytes.get(), downBytes.get(),
-            (System.nanoTime() - startTime) / 1_000_000, reason.get(),
+            (System.nanoTime() - startTime) / 1_000_000,
+            why.end, why.reason, unanswered,
         )
+        Logger.i(
+            "[$label] session closed (${session.end.text}: ${session.reason}): " +
+                "^${Const.humanBytes(session.upBytes)} v${Const.humanBytes(session.downBytes)} " +
+                String.format(java.util.Locale.US, "in %.1fs", session.durationMs / 1000.0) +
+                if (unanswered > 1_000) ", silent for the last ${unanswered / 1000}s" else ""
+        )
+        return session
     }
 
-    fun bridgeTcpReencrypt(
-        client: DataStream,
-        remote: DataStream,
-        label: String,
-        ctx: CryptoCtx,
-    ): Session {
-        val startTime = System.nanoTime()
-        val upBytes = AtomicLong()
-        val downBytes = AtomicLong()
-        val downThread = Thread({
-            val buf = ByteArray(CHUNK)
-            try {
-                while (true) {
-                    val n = remote.read(buf, 0, CHUNK)
-                    if (n <= 0) break
-                    Stats.bytesDown.addAndGet(n.toLong())
-                    downBytes.addAndGet(n.toLong())
-                    val plain = ctx.tgDec.update(buf, 0, n)
-                    client.write(ctx.cltEnc.update(plain))
-                    client.flush()
-                }
-            } catch (e: Exception) {
-                Logger.d("[$label] tcp forward (down) ended: $e")
-            } finally {
-                runCatching { client.close() }
-            }
-        }, "tcp-down")
-        downThread.isDaemon = true
-        downThread.start()
-
-        val buf = ByteArray(CHUNK)
-        try {
-            while (true) {
-                val n = client.read(buf, 0, CHUNK)
-                if (n <= 0) break
-                Stats.bytesUp.addAndGet(n.toLong())
-                upBytes.addAndGet(n.toLong())
-                val plain = ctx.cltDec.update(buf, 0, n)
-                remote.write(ctx.tgEnc.update(plain))
-                remote.flush()
-            }
-        } catch (e: Exception) {
-            Logger.d("[$label] tcp forward (up) ended: $e")
-        } finally {
-            runCatching { remote.close() }
-            runCatching { client.close() }
-            downThread.join(2_000)
-        }
-        return Session(
-            upBytes.get(), downBytes.get(),
-            (System.nanoTime() - startTime) / 1_000_000, "tcp",
-        )
+    private fun describe(e: Exception): String = when (e) {
+        is java.net.SocketTimeoutException -> "timed out"
+        is java.io.EOFException -> "connection dropped"
+        else -> e.message?.take(80) ?: e.javaClass.simpleName
     }
 }

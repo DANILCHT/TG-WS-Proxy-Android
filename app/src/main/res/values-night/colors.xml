@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The same states, readable on a dark background. -->
+    <color name="status_ok">#81C784</color>
+    <color name="status_wait">#FFB74D</color>
+    <color name="status_error">#EF9A9A</color>
+    <color name="status_off">#A1A1A6</color>
+    <color name="status_bar">#121212</color>
+    <color name="card_stroke">#29FFFFFF</color>
+</resources>

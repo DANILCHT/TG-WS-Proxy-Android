@@ -6,6 +6,8 @@ import java.util.concurrent.atomic.AtomicLong
 object Stats {
 
     val connectionsTotal = AtomicLong()
+
+    /** Telegram connections being served right now. Not a total, so [reset] leaves it alone. */
     val connectionsActive = AtomicLong()
     val connectionsWs = AtomicLong()
     val connectionsTcpFallback = AtomicLong()
@@ -38,7 +40,7 @@ object Stats {
 
     fun reset() {
         for (c in listOf(
-            connectionsTotal, connectionsActive, connectionsWs, connectionsTcpFallback,
+            connectionsTotal, connectionsWs, connectionsTcpFallback,
             connectionsCfproxy, connectionsRelay, connectionsFronting, connectionsBad, connectionsMasked,
             wsErrors, bytesUp, bytesDown, poolHits, poolMisses, cfPoolHits, cfPoolMisses,
         )) c.set(0)

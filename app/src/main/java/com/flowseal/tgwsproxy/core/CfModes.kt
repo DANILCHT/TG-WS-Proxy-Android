@@ -139,13 +139,20 @@ object CfModes {
         return "$first first (wins tls=${tlsWins.get()} http=${plainWins.get()}$penalties)"
     }
 
+    /** True when a session through Cloudflare over [tls] was cut off by the network, not ended by a side. */
+    fun frozen(tls: Boolean, s: Bridge.Session): Boolean =
+        (s.end == Bridge.End.DEAD && s.downBytes <= FREEZE_MAX_DOWN_BYTES) ||
+            (s.end != Bridge.End.CLOSED && looksStalled(s.downBytes, s.upBytes, s.durationMs)) ||
+            (tls && s.end != Bridge.End.CLOSED && looksFrozen(s.downBytes, s.durationMs, s.unansweredMs))
+
     /**
      * True for a TLS session that looks throttled: some bytes came down, far
-     * less than a working connection would carry, and it ended soon. Pure so
-     * it can be unit-tested.
+     * less than a working connection would carry, then nothing more although
+     * something was waiting for an answer. Short healthy sessions have their
+     * last request answered. Pure so it can be unit-tested.
      */
-    fun looksFrozen(downBytes: Long, upBytes: Long, durationMs: Long): Boolean =
-        upBytes > 0 && downBytes in 1..FREEZE_MAX_DOWN_BYTES && durationMs in FREEZE_MIN_MS..FREEZE_MAX_MS
+    fun looksFrozen(downBytes: Long, durationMs: Long, unansweredMs: Long): Boolean =
+        downBytes in 1..FREEZE_MAX_DOWN_BYTES && unansweredMs >= FREEZE_MIN_MS && durationMs <= FREEZE_MAX_MS
 
     /**
      * True for a session (any mode) where a real amount of data went up and
@@ -158,7 +165,7 @@ object CfModes {
 
     /** The throttle lets ~16 KB through; leave room for TLS records and frames. */
     const val FREEZE_MAX_DOWN_BYTES = 24L * 1024
-    const val FREEZE_MIN_MS = 3_000L
+    const val FREEZE_MIN_MS = 5_000L
     const val FREEZE_MAX_MS = 90_000L
 
     const val STALL_MIN_UP_BYTES = 16L * 1024

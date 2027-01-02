@@ -7,7 +7,19 @@
         <item name="colorSecondary">@color/accent</item>
         <item name="colorSecondaryVariant">@color/accent</item>
         <item name="colorOnSecondary">@android:color/white</item>
-        <item name="android:statusBarColor">@color/primary_dark</item>
+        <item name="android:statusBarColor">@color/status_bar</item>
+        <item name="textAppearanceButton">@style/TextAppearance.TgWsProxy.Button</item>
+        <item name="textAppearanceCaption">@style/TextAppearance.TgWsProxy.Caption</item>
+    </style>
+
+    <!-- Russian words are long: in capitals they do not fit on the buttons. -->
+    <style name="TextAppearance.TgWsProxy.Button" parent="TextAppearance.MaterialComponents.Button">
+        <item name="android:textAllCaps">false</item>
+        <item name="android:letterSpacing">0</item>
+    </style>
+
+    <style name="TextAppearance.TgWsProxy.Caption" parent="TextAppearance.MaterialComponents.Caption">
+        <item name="android:letterSpacing">0.01</item>
     </style>
 
     <!-- One collapsible settings group. -->
@@ -15,6 +27,7 @@
         <item name="android:layout_marginTop">10dp</item>
         <item name="cardCornerRadius">20dp</item>
         <item name="cardElevation">0dp</item>
+        <item name="strokeColor">@color/card_stroke</item>
         <item name="strokeWidth">1dp</item>
     </style>
 
@@ -44,5 +57,18 @@
         <item name="android:textColor">?android:attr/textColorSecondary</item>
         <item name="android:layout_marginTop">2dp</item>
         <item name="android:lineSpacingExtra">1dp</item>
+    </style>
+
+    <!-- Something the user should do for a feature to work. -->
+    <style name="Widget.TgWsProxy.Warning" parent="Widget.TgWsProxy.Help">
+        <item name="android:textColor">@color/status_wait</item>
+    </style>
+
+    <!-- One of the choices of the switch-off delay; four have to fit in a row. -->
+    <style name="Widget.TgWsProxy.DelayButton" parent="Widget.MaterialComponents.Button.OutlinedButton">
+        <item name="android:maxLines">1</item>
+        <item name="android:paddingStart">4dp</item>
+        <item name="android:paddingEnd">4dp</item>
+        <item name="android:minWidth">0dp</item>
     </style>
 </resources>

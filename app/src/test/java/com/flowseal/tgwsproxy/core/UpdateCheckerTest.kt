@@ -198,4 +198,12 @@ class UpdateCheckerTest {
         requireNotNull(r)
         assertEquals("3.0.0", r.version)
     }
+
+    @Test
+    fun longNotesAreCutBetweenLines() {
+        assertEquals("one\ntwo", UpdateChecker.excerpt(" one\ntwo\n"))
+        assertEquals("one\ntwo\n…", UpdateChecker.excerpt("one\ntwo\nthree", max = 8))
+        assertEquals("one\ntwo\n…", UpdateChecker.excerpt("one\ntwo\nthree", max = 7))
+        assertEquals("one t\n…", UpdateChecker.excerpt("one two three", max = 5))
+    }
 }

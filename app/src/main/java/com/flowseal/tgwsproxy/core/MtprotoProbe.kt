@@ -16,18 +16,27 @@ object MtprotoProbe {
     private const val REQ_PQ_MULTI = 0xBE7E8EF1.toInt()
     private const val RES_PQ = 0x05162463
 
-    /** Returns null when Telegram answered, otherwise a short reason. */
-    fun check(ws: RawWebSocket, dc: Int, timeoutMs: Int = 6_000): String? {
+    fun check(ws: RawWebSocket, dc: Int, timeoutMs: Int = 6_000): String? = check(WsLink(ws), dc, timeoutMs)
+
+    /**
+     * Returns null when Telegram answered, otherwise a short reason. The
+     * connection cannot be used for anything else afterwards.
+     */
+    fun check(link: Link, dc: Int, timeoutMs: Int = 6_000): String? {
         val init = Obfuscated.generateRelayInit(Const.PROTO_TAG_ABRIDGED, dc)
         val enc = Crypto.CtrStream(init.copyOfRange(8, 40), init.copyOfRange(40, 56))
         enc.skip(64)
         val rev = Crypto.reversed(init.copyOfRange(8, 56))
         val dec = Crypto.CtrStream(rev.copyOfRange(0, 32), rev.copyOfRange(32, 48))
 
-        ws.setReadTimeout(timeoutMs)
-        ws.send(init)
-        ws.send(enc.update(reqPqPacket()))
-        val data = ws.recv() ?: return "connection closed without an answer"
+        link.setReadTimeout(timeoutMs)
+        link.send(listOf(init))
+        link.send(listOf(enc.update(reqPqPacket())))
+        val data = try {
+            link.receive()
+        } catch (e: java.net.SocketTimeoutException) {
+            return "no answer"
+        } ?: return "connection closed without an answer"
         return if (isResPq(dec.update(data))) null else "unexpected answer (${data.size} bytes)"
     }
 

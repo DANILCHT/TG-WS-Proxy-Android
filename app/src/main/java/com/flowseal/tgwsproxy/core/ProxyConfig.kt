@@ -68,6 +68,23 @@ class ProxyConfig {
         RelayEndpoint.parseList(relays, defaultSecure = true) +
             RelayEndpoint.parseWorkers(cfproxyWorkerDomains, allowTls = !disableSecure)
 
+    /** The link that adds this proxy to Telegram, for clients that reach it at [server]. */
+    fun tgLink(server: String): String {
+        val tail = if (fakeTlsDomain.isEmpty()) {
+            "dd$secret"
+        } else {
+            "ee$secret" + Const.toHex(fakeTlsDomain.toByteArray(Charsets.US_ASCII))
+        }
+        return "tg://proxy?server=$server&port=$port&secret=$tail"
+    }
+
+    /** For Telegram on this phone: loopback stays valid whatever network the phone is in. */
+    fun linkForThisDevice(): String = tgLink(if (host == ANY_HOST) LOOPBACK else host)
+
+    /** For other devices in the local network, if the proxy is open to them at all. */
+    fun linkForOthers(): String =
+        tgLink(if (host == ANY_HOST) LanAddress.find() ?: LOOPBACK else host)
+
     fun copy(): ProxyConfig {
         val c = ProxyConfig()
         c.port = port
@@ -114,6 +131,11 @@ class ProxyConfig {
     }
 
     companion object {
+        const val LOOPBACK = "127.0.0.1"
+
+        /** Listen on every address, i.e. for the local network too. */
+        const val ANY_HOST = "0.0.0.0"
+
         /** Neutral host used for domain fronting; unfiltered on most networks. */
         const val DEFAULT_FRONTING_SNI = "sprinthost.ru"
 
@@ -180,11 +202,21 @@ class ProxyConfig {
             for (label in labels) {
                 if (label.isEmpty() || label.length > 63) return false
                 if (label.first() == '-' || label.last() == '-') return false
-                if (!label.all { it.isLetterOrDigit() || it == '-' }) return false
+                if (!label.all { it in 'a'..'z' || it in 'A'..'Z' || it in '0'..'9' || it == '-' }) return false
             }
             val tld = labels.last()
             if (tld.length < 2 || tld.none { it.isLetter() }) return false
             return true
+        }
+
+        /**
+         * A domain the way people paste it: with a scheme, a path, capitals or
+         * non-Latin letters. What goes over the wire is the last of these only.
+         */
+        fun cleanDomain(raw: String): String {
+            val host = raw.trim().substringAfter("://").substringBefore('/').substringBefore('?')
+            val ascii = runCatching { java.net.IDN.toASCII(host, java.net.IDN.ALLOW_UNASSIGNED) }.getOrDefault(host)
+            return ascii.lowercase(java.util.Locale.ROOT)
         }
 
         fun normalizeDomainPool(domains: List<String>): List<String> {

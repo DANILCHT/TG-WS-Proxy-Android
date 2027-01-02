@@ -20,7 +20,7 @@
     <string name="action_stop_proxy">Stop proxy</string>
     <string name="action_open_telegram">Open in Telegram</string>
     <string name="action_copy_link">Copy link</string>
-    <string name="action_save">Save settings</string>
+    <string name="action_save">Save</string>
     <string name="action_regenerate_secret">Generate new secret</string>
     <string name="action_copy_logs">Copy logs</string>
     <string name="action_clear_logs">Clear logs</string>
@@ -53,14 +53,14 @@
     <string name="field_host">Listen host</string>
     <string name="hint_host">127.0.0.1 — this device only. 0.0.0.0 — reachable by the whole local network.</string>
     <string name="field_port">Listen port</string>
-    <string name="help_port">Any free port from 1 to 65535. Use the same value in Telegram.</string>
+    <string name="help_port">Any free port from 1024 to 65535. Use the same value in Telegram.</string>
     <string name="field_secret">Secret (32 hex chars)</string>
     <string name="help_secret">The password Telegram authenticates with. Keep it private; regenerating it means re-adding the proxy.</string>
     <string name="field_dc_ip">DC IPs (DC:IP, comma separated)</string>
     <string name="hint_dc_ip">Default: 2:149.154.167.220, 4:149.154.167.220. Clear the field if photos and videos do not load.</string>
 
     <string name="field_tls_split">Split TLS handshake</string>
-    <string name="help_tls_split">Sends the first packet of a TLS connection in two parts, so the domain name is cut in half. Defeats filters that only look at the first packet — the usual case on mobile networks. Plain HTTP (port 80) connections are never split: there it gets the flow frozen after ~32 KB. Costs nothing; leave it on.</string>
+    <string name="help_tls_split">Sends the first packet of a TLS connection in two parts, so the domain name is cut in half. Defeats filters that only look at the first packet — the usual case on mobile networks. Plain HTTP (port 80) connections are never split: there it gets the flow frozen after ~32 KB. Neither are connections to your own relay: under whitelists the network has to see the allowed name. Costs nothing; leave it on.</string>
     <string name="field_tls_split_delay">Pause between parts, ms</string>
     <string name="help_tls_split_delay">0 — send both parts immediately. 10–50 ms helps against filters that reassemble packets, but adds that delay to every new connection.</string>
     <string name="field_fronting_first">Use a neutral domain first</string>
@@ -104,13 +104,12 @@
     <string name="notif_channel_desc">Keeps the MTProto proxy running in the background</string>
     <string name="notif_channel_quiet_name">Proxy status (quiet)</string>
     <string name="notif_channel_quiet_desc">Minimal notification without counters or buttons</string>
-    <string name="notif_running">Proxy running on %1$s:%2$d</string>
     <string name="notif_running_quiet">Proxy running</string>
     <string name="notif_starting">Starting proxy…</string>
-    <string name="notif_traffic">↑%1$s ↓%2$s · %3$d active</string>
+    <string name="notif_traffic">↑%1$s ↓%2$s · connections: %3$d</string>
 
     <string name="field_quiet_notification">Quiet notification</string>
-    <string name="help_quiet_notification">Removes counters and the Stop button, hides the notification from the lock screen and collapses it at the bottom of the shade. Android does not allow removing it completely — a background service without a notification gets killed by the system. To hide it entirely, turn the notification off in system settings; the proxy keeps working, but the system may stop it sooner.</string>
+    <string name="help_quiet_notification">Removes counters and buttons, hides the notification from the lock screen and collapses it at the bottom of the shade. Android does not allow removing it completely — a background service without a notification gets killed by the system. To hide it entirely, turn the notification off in system settings; the proxy keeps working, but the system may stop it sooner.</string>
     <string name="field_auto_update">Check for updates automatically</string>
     <string name="help_auto_update">Asks GitHub for a new version every few hours in the background, even when the app is closed. If GitHub is blocked, the check goes through DNS-over-HTTPS and known GitHub addresses.</string>
 
@@ -132,8 +131,8 @@
     <string name="msg_copied">Copied to clipboard</string>
     <string name="msg_no_telegram">Telegram is not installed</string>
     <string name="msg_logs_cleared">Logs cleared</string>
-    <string name="msg_secret_regenerated">New secret generated — save to apply</string>
-    <string name="msg_notif_permission">Notification permission is required to keep the proxy alive in the background</string>
+    <string name="msg_secret_regenerated">New secret is in the field. Save it, then add the proxy to Telegram again</string>
+    <string name="msg_notif_permission">Without this permission the shade shows neither the state of the proxy nor its buttons. It can be granted in the notification settings.</string>
 
     <string name="detail_stopped">Press Start, then add the proxy in Telegram</string>
 
@@ -167,4 +166,76 @@
     <string name="update_notif_failed_title">Update %1$s failed</string>
     <string name="update_installing">Installing…</string>
     <string name="stat_route_ms">%1$s · %2$d ms</string>
+
+    <!-- Together with Telegram -->
+    <string name="section_telegram">Together with Telegram</string>
+    <string name="field_auto_on">Turn on when I open Telegram</string>
+    <string name="help_auto_on">The proxy waits in the background and turns on as soon as Telegram shows up on the screen. Waiting costs next to no battery. The notification stays in the shade: without it Android would close the app. In Telegram itself the proxy has to be enabled.</string>
+    <string name="field_auto_off">Turn off when I leave Telegram</string>
+    <string name="help_auto_off">Calls, music and file transfers are not interrupted. While the proxy is off, Telegram gets no messages through it; push notifications arrive as usual.</string>
+    <string name="field_auto_off_delay">Turn off after</string>
+    <string name="delay_none">at once</string>
+    <string name="delay_15s">15 s</string>
+    <string name="delay_1m">1 min</string>
+    <string name="delay_5m">5 min</string>
+    <string name="hint_auto_off_only">After that the proxy has to be started by hand. Turn on the first switch too, and it will start by itself.</string>
+    <string name="usage_access_missing">Without access to the usage data the app cannot see whether Telegram is open. The proxy turns on at any connection of Telegram, even in the background, and turns off only after Telegram has closed all of them.</string>
+    <string name="usage_access_title">Access to usage data</string>
+    <string name="usage_access_body">This is the only way for an app to learn that Telegram is open. Android will show a list of apps: find TG WS Proxy there and turn the access on.\n\nThe app only looks at which app is on the screen. Nothing is stored or sent anywhere.</string>
+    <string name="usage_access_restricted">If the switch is greyed out: open the system page of this app, tap ⋮ in the corner and choose \"Allow restricted settings\".</string>
+    <string name="action_grant_access">Grant access</string>
+    <string name="action_open_settings">Open settings</string>
+    <string name="action_not_now">Not now</string>
+    <string name="battery_restricted">Android may close the app in the background, and then nobody waits for Telegram. Allow it to run without restrictions.</string>
+    <string name="action_allow_background">Allow background work</string>
+    <string name="field_keep_awake">Keep the phone awake</string>
+    <string name="help_keep_awake">Uses noticeably more battery. Only useful if messages arrive late while the screen is off.</string>
+    <string name="action_add_tile">Add a button to the quick settings</string>
+    <string name="tile_label">TG proxy</string>
+    <string name="msg_tile_manual">Pull the shade down, tap the pencil and drag \"TG proxy\" to the buttons</string>
+
+    <!-- State -->
+    <string name="status_standby">Waiting for Telegram</string>
+    <string name="status_starting">Starting…</string>
+    <string name="action_turn_on">Turn on</string>
+    <string name="action_turn_on_now">Turn on now</string>
+    <string name="action_do_not_wait">Do not wait</string>
+    <string name="detail_standby">Turns on when you open Telegram</string>
+    <string name="detail_active">Telegram connects to %1$s:%2$d</string>
+    <string name="detail_active_lan">This phone: 127.0.0.1:%2$d\nOther devices in the local network: %1$s:%2$d</string>
+    <string name="notif_standby">The proxy waits for Telegram</string>
+    <string name="notif_problem">The proxy is not reachable</string>
+    <string name="notif_not_started">The proxy did not start</string>
+
+    <!-- Problems -->
+    <string name="error_port_busy">Port %1$d is taken by another app. Choose another one under \"Connection\" and add the proxy to Telegram again.</string>
+    <string name="error_port_forbidden">Android does not let apps use port %1$d. Choose one from 1024 up.</string>
+    <string name="error_host_foreign">This device has no address %1$s. Use 127.0.0.1 or 0.0.0.0.</string>
+    <string name="error_start">The proxy could not be started: %1$s</string>
+    <string name="error_background">Android did not let the proxy start. Try again with the app open.</string>
+    <string name="bad_host">The listen host has to be an IPv4 address, e.g. 127.0.0.1</string>
+    <string name="bad_port">The port has to be a number from 1 to 65535</string>
+    <string name="bad_secret">The secret has to be 32 characters 0–9 and a–f</string>
+    <string name="bad_dc_ip">Wrong DC entry \"%1$s\". The format is 2:149.154.167.220</string>
+    <string name="bad_domain">Not a valid domain name: %1$s</string>
+    <string name="bad_split_delay">The pause between the TLS parts has to be from 0 to %1$d ms</string>
+    <string name="bad_relay">Wrong relay address: %1$s</string>
+    <string name="bad_relay_first">\"Relay first\" needs at least one relay or Worker</string>
+    <string name="bad_no_cf_domain">Enter at least one Cloudflare domain of your own or turn that switch off</string>
+    <string name="bad_no_cf_worker">Enter at least one Cloudflare Worker domain or turn that switch off</string>
+    <string name="bad_pool_size">The pool size has to be from 0 to %1$d</string>
+    <string name="bad_buf">The socket buffer has to be from %1$d to %2$d KB</string>
+    <string name="diagnostics_failed">The check failed: %1$s</string>
+
+    <!-- Form -->
+    <string name="msg_unsaved">Not saved yet</string>
+    <string name="action_discard">Discard</string>
+    <string name="section_open">open</string>
+    <string name="section_folded">folded</string>
+    <string name="msg_tile_there">The button is in the quick settings already</string>
+    <string name="msg_no_such_screen">This system has no such settings screen</string>
+    <string name="msg_saved_link">Saved. The address or the secret has changed, so add the proxy to Telegram again</string>
+    <string name="notif_killed">Android stopped the proxy</string>
+    <string name="notif_killed_text">Tap to start it again. To keep this from happening, allow the app to work in the background.</string>
+    <string name="first_run_telegram">Under \"Together with Telegram\" you can make the proxy turn on and off by itself when you open and leave Telegram.</string>
 </resources>

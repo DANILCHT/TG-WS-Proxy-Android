@@ -2,6 +2,9 @@ package com.flowseal.tgwsproxy.core
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.annotation.StringRes
+import com.flowseal.tgwsproxy.R
+import java.util.Locale
 
 /**
  * Persistent settings, port of utils/default_config.py plus the tray config
@@ -44,6 +47,16 @@ class Settings private constructor(private val prefs: SharedPreferences) {
         const val KEY_VERIFY_TLS = "verify_tls"
         const val KEY_NO_SECURE = "no_secure"
         const val KEY_WAS_RUNNING = "was_running"
+        const val KEY_WAS_ACTIVE = "was_active"
+        const val KEY_AUTO_ON = "auto_on_with_telegram"
+        const val KEY_AUTO_OFF = "auto_off_with_telegram"
+        const val KEY_AUTO_OFF_DELAY = "auto_off_delay_s"
+        const val KEY_KEEP_AWAKE = "keep_awake"
+        const val KEY_CF_DOMAINS = "cf_domains"
+        const val KEY_CF_DOMAINS_AT = "cf_domains_at"
+        const val KEY_UPDATE_OFFERED = "update_offered_version"
+        const val KEY_UPDATE_OFFERED_AT = "update_offered_at"
+        const val KEY_NOTIFICATIONS_ASKED = "notifications_asked"
 
         const val DEFAULT_PORT = 1443
         const val DEFAULT_HOST = "127.0.0.1"
@@ -51,6 +64,14 @@ class Settings private constructor(private val prefs: SharedPreferences) {
         const val DEFAULT_BUF_KB = 256
         const val DEFAULT_POOL_SIZE = 4
         const val MAX_TLS_SPLIT_DELAY_MS = 500
+        const val MAX_POOL_SIZE = 32
+        const val MIN_BUF_KB = 4
+        const val MAX_BUF_KB = 8 * 1024
+        const val DEFAULT_AUTO_OFF_DELAY_S = 15
+
+        /** Entries of a list as people write them. */
+        fun splitList(raw: String?): List<String> =
+            raw.orEmpty().split(',', ';', ' ', '\t', '\r', '\n').filter { it.isNotEmpty() }
 
         @Volatile
         private var instance: Settings? = null
@@ -65,76 +86,177 @@ class Settings private constructor(private val prefs: SharedPreferences) {
         }
     }
 
-    var port: Int
-        get() = prefs.getInt(KEY_PORT, DEFAULT_PORT)
-        set(v) = prefs.edit().putInt(KEY_PORT, v).apply()
+    /**
+     * Everything the proxy itself is configured with. Checked and saved as a
+     * whole, so that a mistake in one field cannot spoil the stored settings.
+     */
+    data class Values(
+        val host: String = DEFAULT_HOST,
+        val port: Int = DEFAULT_PORT,
+        val secret: String,
+        /**
+         * An empty list is allowed, like upstream's bare `--dc-ip`: every DC then
+         * goes through the fallbacks (the documented fix for media not loading
+         * on non-Premium accounts).
+         */
+        val dcIp: List<String> = DEFAULT_DC_IP,
+        val relays: List<String> = emptyList(),
+        val relayFirst: Boolean = false,
+        /** Upstream `no_secure`: CF proxy and Workers over ws:// on port 80. */
+        val noSecure: Boolean = false,
+        val verifyTls: Boolean = true,
+        val fakeTlsDomain: String = "",
+        val tlsSplit: Boolean = true,
+        val tlsSplitDelayMs: Int = 0,
+        val frontingFirst: Boolean = false,
+        val frontingSni: String = ProxyConfig.DEFAULT_FRONTING_SNI,
+        val bypassVpn: Boolean = true,
+        val mobileEvasion: Boolean = true,
+        val cfproxy: Boolean = true,
+        val cfUserDomainEnabled: Boolean = false,
+        val cfUserDomain: List<String> = emptyList(),
+        val cfWorkerEnabled: Boolean = false,
+        val cfWorkerDomain: List<String> = emptyList(),
+        val poolSize: Int = DEFAULT_POOL_SIZE,
+        val bufKb: Int = DEFAULT_BUF_KB,
+        val forceTestDc: Boolean = false,
+    ) {
 
-    var host: String
-        get() = prefs.getString(KEY_HOST, DEFAULT_HOST) ?: DEFAULT_HOST
-        set(v) = prefs.edit().putString(KEY_HOST, v).apply()
+        /**
+         * The first thing that is wrong, null if all is well. With [strict] off
+         * only what keeps the proxy from starting counts, because settings of
+         * an older version may contain entries that are merely useless.
+         */
+        fun problem(strict: Boolean = true): Problem? {
+            if (!ProxyConfig.isIpv4(host)) return Problem(R.string.bad_host)
+            if (port !in 1..65535) return Problem(R.string.bad_port)
+            if (secret.length != 32 || !secret.all { it in '0'..'9' || it in 'a'..'f' }) {
+                return Problem(R.string.bad_secret)
+            }
+            for (entry in dcIp) {
+                if (runCatching { ProxyConfig.parseDcIpList(listOf(entry)) }.isFailure) {
+                    return Problem(R.string.bad_dc_ip, entry)
+                }
+            }
+            if (fakeTlsDomain.isNotEmpty() && !ProxyConfig.isValidDomain(fakeTlsDomain)) {
+                return Problem(R.string.bad_domain, fakeTlsDomain)
+            }
+            if (!ProxyConfig.isValidDomain(frontingSni)) return Problem(R.string.bad_domain, frontingSni)
+            if (tlsSplitDelayMs !in 0..MAX_TLS_SPLIT_DELAY_MS) {
+                return Problem(R.string.bad_split_delay, MAX_TLS_SPLIT_DELAY_MS)
+            }
+            RelayEndpoint.invalidEntries(relays).firstOrNull()?.let { return Problem(R.string.bad_relay, it) }
+            if (relayFirst && relays.isEmpty() && !cfWorkerEnabled) return Problem(R.string.bad_relay_first)
+            if (cfUserDomainEnabled) {
+                if (cfUserDomain.isEmpty()) return Problem(R.string.bad_no_cf_domain)
+                cfUserDomain.firstOrNull { strict && !ProxyConfig.isValidDomain(it) }
+                    ?.let { return Problem(R.string.bad_domain, it) }
+            }
+            if (cfWorkerEnabled && cfWorkerDomain.isEmpty()) return Problem(R.string.bad_no_cf_worker)
+            if (poolSize !in 0..MAX_POOL_SIZE) return Problem(R.string.bad_pool_size, MAX_POOL_SIZE)
+            if (bufKb !in MIN_BUF_KB..MAX_BUF_KB) return Problem(R.string.bad_buf, MIN_BUF_KB, MAX_BUF_KB)
+            return null
+        }
+
+        fun toProxyConfig(): ProxyConfig {
+            val v = this
+            return ProxyConfig().apply {
+                port = v.port
+                host = v.host
+                secret = v.secret
+                dcRedirects = runCatching { ProxyConfig.parseDcIpList(v.dcIp) }
+                    .getOrElse { ProxyConfig.parseDcIpList(DEFAULT_DC_IP) }
+                relays = v.relays
+                relayFirst = v.relayFirst
+                verifyTls = v.verifyTls
+                disableSecure = v.noSecure
+                bufferSize = v.bufKb * 1024
+                poolSize = v.poolSize
+                fallbackCfproxy = v.cfproxy
+                cfproxyUserDomains =
+                    if (v.cfUserDomainEnabled) ProxyConfig.coerceDomainList(v.cfUserDomain) else emptyList()
+                cfproxyWorkerDomains =
+                    if (v.cfWorkerEnabled) ProxyConfig.coerceDomainList(v.cfWorkerDomain) else emptyList()
+                fakeTlsDomain = v.fakeTlsDomain
+                forceTestDc = v.forceTestDc
+                fragmentClientHello = v.tlsSplit
+                fragmentDelayMs = v.tlsSplitDelayMs.coerceIn(0, MAX_TLS_SPLIT_DELAY_MS)
+                frontingFirst = v.frontingFirst
+                frontingSni = v.frontingSni
+                bypassVpn = v.bypassVpn
+                mobileEvasion = v.mobileEvasion
+            }
+        }
+    }
+
+    /** What is wrong with the [Values], in words for the user. */
+    class Problem(@StringRes val text: Int, private vararg val args: Any) {
+        fun describe(context: Context): String = context.getString(text, *args)
+    }
+
+    var values: Values
+        get() = Values(
+            host = prefs.getString(KEY_HOST, null) ?: DEFAULT_HOST,
+            port = prefs.getInt(KEY_PORT, DEFAULT_PORT),
+            secret = secret(),
+            dcIp = prefs.getString(KEY_DC_IP, null)?.let { splitList(it) } ?: DEFAULT_DC_IP,
+            relays = splitList(prefs.getString(KEY_RELAYS, null)),
+            relayFirst = prefs.getBoolean(KEY_RELAY_FIRST, false),
+            noSecure = prefs.getBoolean(KEY_NO_SECURE, false),
+            verifyTls = prefs.getBoolean(KEY_VERIFY_TLS, true),
+            fakeTlsDomain = prefs.getString(KEY_FAKE_TLS_DOMAIN, null).orEmpty().trim(),
+            tlsSplit = prefs.getBoolean(KEY_TLS_SPLIT, true),
+            tlsSplitDelayMs = prefs.getInt(KEY_TLS_SPLIT_DELAY, 0),
+            frontingFirst = prefs.getBoolean(KEY_FRONTING_FIRST, false),
+            frontingSni = prefs.getString(KEY_FRONTING_SNI, null).orEmpty().trim()
+                .ifEmpty { ProxyConfig.DEFAULT_FRONTING_SNI },
+            bypassVpn = prefs.getBoolean(KEY_BYPASS_VPN, true),
+            mobileEvasion = prefs.getBoolean(KEY_MOBILE_EVASION, true),
+            cfproxy = prefs.getBoolean(KEY_CFPROXY, true),
+            cfUserDomainEnabled = prefs.getBoolean(KEY_CF_USER_ENABLED, false),
+            cfUserDomain = splitList(prefs.getString(KEY_CF_USER_DOMAIN, null)),
+            cfWorkerEnabled = prefs.getBoolean(KEY_CF_WORKER_ENABLED, false),
+            cfWorkerDomain = splitList(prefs.getString(KEY_CF_WORKER_DOMAIN, null)),
+            poolSize = prefs.getInt(KEY_POOL_SIZE, DEFAULT_POOL_SIZE).coerceIn(0, MAX_POOL_SIZE),
+            bufKb = prefs.getInt(KEY_BUF_KB, DEFAULT_BUF_KB).coerceIn(MIN_BUF_KB, MAX_BUF_KB),
+            forceTestDc = prefs.getBoolean(KEY_FORCE_TEST_DC, false),
+        )
+        set(v) = prefs.edit()
+            .putString(KEY_HOST, v.host)
+            .putInt(KEY_PORT, v.port)
+            .putString(KEY_SECRET, v.secret)
+            .putString(KEY_DC_IP, v.dcIp.joinToString(","))
+            .putString(KEY_RELAYS, v.relays.joinToString("\n"))
+            .putBoolean(KEY_RELAY_FIRST, v.relayFirst)
+            .putBoolean(KEY_NO_SECURE, v.noSecure)
+            .putBoolean(KEY_VERIFY_TLS, v.verifyTls)
+            .putString(KEY_FAKE_TLS_DOMAIN, v.fakeTlsDomain)
+            .putBoolean(KEY_TLS_SPLIT, v.tlsSplit)
+            .putInt(KEY_TLS_SPLIT_DELAY, v.tlsSplitDelayMs)
+            .putBoolean(KEY_FRONTING_FIRST, v.frontingFirst)
+            .putString(KEY_FRONTING_SNI, v.frontingSni)
+            .putBoolean(KEY_BYPASS_VPN, v.bypassVpn)
+            .putBoolean(KEY_MOBILE_EVASION, v.mobileEvasion)
+            .putBoolean(KEY_CFPROXY, v.cfproxy)
+            .putBoolean(KEY_CF_USER_ENABLED, v.cfUserDomainEnabled)
+            .putString(KEY_CF_USER_DOMAIN, v.cfUserDomain.joinToString(","))
+            .putBoolean(KEY_CF_WORKER_ENABLED, v.cfWorkerEnabled)
+            .putString(KEY_CF_WORKER_DOMAIN, v.cfWorkerDomain.joinToString(","))
+            .putInt(KEY_POOL_SIZE, v.poolSize)
+            .putInt(KEY_BUF_KB, v.bufKb)
+            .putBoolean(KEY_FORCE_TEST_DC, v.forceTestDc)
+            .apply()
 
     /** Generated on first access, like the desktop tray config does. */
-    var secret: String
-        get() {
-            val existing = prefs.getString(KEY_SECRET, null)
-            if (existing != null && existing.length == 32) return existing
-            val fresh = Crypto.randomHex(16)
-            prefs.edit().putString(KEY_SECRET, fresh).apply()
-            return fresh
-        }
-        set(v) = prefs.edit().putString(KEY_SECRET, v).apply()
-
-    /**
-     * Unset means the defaults; an explicitly empty list is kept, like
-     * upstream's bare `--dc-ip`: every DC then goes through the fallbacks
-     * (the documented fix for media not loading on non-Premium accounts).
-     */
-    var dcIp: List<String>
-        get() {
-            val raw = prefs.getString(KEY_DC_IP, null) ?: return DEFAULT_DC_IP
-            return splitList(raw)
-        }
-        set(v) = prefs.edit().putString(KEY_DC_IP, v.joinToString(",")).apply()
+    private fun secret(): String {
+        val existing = prefs.getString(KEY_SECRET, null)
+        if (existing != null && existing.length == 32) return existing.lowercase(Locale.ROOT)
+        return Crypto.randomHex(16).also { prefs.edit().putString(KEY_SECRET, it).apply() }
+    }
 
     var verbose: Boolean
         get() = prefs.getBoolean(KEY_VERBOSE, false)
         set(v) = prefs.edit().putBoolean(KEY_VERBOSE, v).apply()
-
-    var bufKb: Int
-        get() = prefs.getInt(KEY_BUF_KB, DEFAULT_BUF_KB)
-        set(v) = prefs.edit().putInt(KEY_BUF_KB, v).apply()
-
-    var poolSize: Int
-        get() = prefs.getInt(KEY_POOL_SIZE, DEFAULT_POOL_SIZE)
-        set(v) = prefs.edit().putInt(KEY_POOL_SIZE, v).apply()
-
-    var cfproxy: Boolean
-        get() = prefs.getBoolean(KEY_CFPROXY, true)
-        set(v) = prefs.edit().putBoolean(KEY_CFPROXY, v).apply()
-
-    var cfUserDomainEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CF_USER_ENABLED, false)
-        set(v) = prefs.edit().putBoolean(KEY_CF_USER_ENABLED, v).apply()
-
-    var cfUserDomain: List<String>
-        get() = splitList(prefs.getString(KEY_CF_USER_DOMAIN, null))
-        set(v) = prefs.edit().putString(KEY_CF_USER_DOMAIN, v.joinToString(",")).apply()
-
-    var cfWorkerEnabled: Boolean
-        get() = prefs.getBoolean(KEY_CF_WORKER_ENABLED, false)
-        set(v) = prefs.edit().putBoolean(KEY_CF_WORKER_ENABLED, v).apply()
-
-    var cfWorkerDomain: List<String>
-        get() = splitList(prefs.getString(KEY_CF_WORKER_DOMAIN, null))
-        set(v) = prefs.edit().putString(KEY_CF_WORKER_DOMAIN, v.joinToString(",")).apply()
-
-    var fakeTlsDomain: String
-        get() = prefs.getString(KEY_FAKE_TLS_DOMAIN, "")?.trim() ?: ""
-        set(v) = prefs.edit().putString(KEY_FAKE_TLS_DOMAIN, v.trim()).apply()
-
-    var forceTestDc: Boolean
-        get() = prefs.getBoolean(KEY_FORCE_TEST_DC, false)
-        set(v) = prefs.edit().putBoolean(KEY_FORCE_TEST_DC, v).apply()
 
     var autostart: Boolean
         get() = prefs.getBoolean(KEY_AUTOSTART, false)
@@ -143,31 +265,6 @@ class Settings private constructor(private val prefs: SharedPreferences) {
     var firstRunDone: Boolean
         get() = prefs.getBoolean(KEY_FIRST_RUN_DONE, false)
         set(v) = prefs.edit().putBoolean(KEY_FIRST_RUN_DONE, v).apply()
-
-    var tlsSplit: Boolean
-        get() = prefs.getBoolean(KEY_TLS_SPLIT, true)
-        set(v) = prefs.edit().putBoolean(KEY_TLS_SPLIT, v).apply()
-
-    var tlsSplitDelayMs: Int
-        get() = prefs.getInt(KEY_TLS_SPLIT_DELAY, 0)
-        set(v) = prefs.edit().putInt(KEY_TLS_SPLIT_DELAY, v).apply()
-
-    var frontingFirst: Boolean
-        get() = prefs.getBoolean(KEY_FRONTING_FIRST, false)
-        set(v) = prefs.edit().putBoolean(KEY_FRONTING_FIRST, v).apply()
-
-    var frontingSni: String
-        get() = prefs.getString(KEY_FRONTING_SNI, "")?.trim().orEmpty()
-            .ifEmpty { ProxyConfig.DEFAULT_FRONTING_SNI }
-        set(v) = prefs.edit().putString(KEY_FRONTING_SNI, v.trim()).apply()
-
-    var bypassVpn: Boolean
-        get() = prefs.getBoolean(KEY_BYPASS_VPN, true)
-        set(v) = prefs.edit().putBoolean(KEY_BYPASS_VPN, v).apply()
-
-    var mobileEvasion: Boolean
-        get() = prefs.getBoolean(KEY_MOBILE_EVASION, true)
-        set(v) = prefs.edit().putBoolean(KEY_MOBILE_EVASION, v).apply()
 
     /**
      * Minimal foreground notification: no counters, no buttons, hidden from the
@@ -186,23 +283,6 @@ class Settings private constructor(private val prefs: SharedPreferences) {
         get() = prefs.getBoolean(KEY_AUTO_INSTALL_UPDATES, true)
         set(v) = prefs.edit().putBoolean(KEY_AUTO_INSTALL_UPDATES, v).apply()
 
-    var relays: List<String>
-        get() = splitList(prefs.getString(KEY_RELAYS, null))
-        set(v) = prefs.edit().putString(KEY_RELAYS, v.joinToString("\n")).apply()
-
-    var relayFirst: Boolean
-        get() = prefs.getBoolean(KEY_RELAY_FIRST, false)
-        set(v) = prefs.edit().putBoolean(KEY_RELAY_FIRST, v).apply()
-
-    var verifyTls: Boolean
-        get() = prefs.getBoolean(KEY_VERIFY_TLS, true)
-        set(v) = prefs.edit().putBoolean(KEY_VERIFY_TLS, v).apply()
-
-    /** Upstream `no_secure`: CF proxy and Workers over ws:// on port 80. */
-    var noSecure: Boolean
-        get() = prefs.getBoolean(KEY_NO_SECURE, false)
-        set(v) = prefs.edit().putBoolean(KEY_NO_SECURE, v).apply()
-
     /**
      * True while the proxy runs and the user has not stopped it; lets the app
      * come back up after a self-update or after the process was killed.
@@ -215,6 +295,58 @@ class Settings private constructor(private val prefs: SharedPreferences) {
             prefs.edit().putBoolean(KEY_WAS_RUNNING, v).commit()
         }
 
+    /** With [wasRunning]: whether it was switched on or waited for Telegram. */
+    var wasActive: Boolean
+        get() = prefs.getBoolean(KEY_WAS_ACTIVE, true)
+        set(v) = prefs.edit().putBoolean(KEY_WAS_ACTIVE, v).apply()
+
+    /** Switch the proxy on when Telegram is opened. */
+    var autoOn: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_ON, false)
+        set(v) = prefs.edit().putBoolean(KEY_AUTO_ON, v).apply()
+
+    /** Switch the proxy off when Telegram is left, after [autoOffDelayS]. */
+    var autoOff: Boolean
+        get() = prefs.getBoolean(KEY_AUTO_OFF, false)
+        set(v) = prefs.edit().putBoolean(KEY_AUTO_OFF, v).apply()
+
+    var autoOffDelayS: Int
+        get() = prefs.getInt(KEY_AUTO_OFF_DELAY, DEFAULT_AUTO_OFF_DELAY_S).coerceAtLeast(0)
+        set(v) = prefs.edit().putInt(KEY_AUTO_OFF_DELAY, v).apply()
+
+    /** Do not let the phone sleep while the proxy is on. */
+    var keepAwake: Boolean
+        get() = prefs.getBoolean(KEY_KEEP_AWAKE, false)
+        set(v) = prefs.edit().putBoolean(KEY_KEEP_AWAKE, v).apply()
+
+    /** The CF proxy domains fetched last. */
+    var cfDomains: CfDomainRefresher.Saved?
+        get() {
+            val at = prefs.getLong(KEY_CF_DOMAINS_AT, 0L)
+            val domains = splitList(prefs.getString(KEY_CF_DOMAINS, null))
+            return if (at == 0L || domains.isEmpty()) null else CfDomainRefresher.Saved(domains, at)
+        }
+        set(v) = prefs.edit()
+            .putString(KEY_CF_DOMAINS, v?.domains?.joinToString(","))
+            .putLong(KEY_CF_DOMAINS_AT, v?.at ?: 0L)
+            .apply()
+
+    /** The system asks for the permission only twice, so the app does it once. */
+    var notificationsAsked: Boolean
+        get() = prefs.getBoolean(KEY_NOTIFICATIONS_ASKED, false)
+        set(v) = prefs.edit().putBoolean(KEY_NOTIFICATIONS_ASKED, v).apply()
+
+    /** Version that was offered in the background last, and when. */
+    val offeredUpdate: String
+        get() = prefs.getString(KEY_UPDATE_OFFERED, "").orEmpty()
+    val offeredUpdateAt: Long
+        get() = prefs.getLong(KEY_UPDATE_OFFERED_AT, 0L)
+
+    fun updateOffered(version: String, at: Long) = prefs.edit()
+        .putString(KEY_UPDATE_OFFERED, version)
+        .putLong(KEY_UPDATE_OFFERED_AT, at)
+        .apply()
+
     /** Version the user chose to skip, so it is not offered again. */
     var skippedUpdate: String
         get() = prefs.getString(KEY_UPDATE_SKIPPED, "").orEmpty()
@@ -223,88 +355,4 @@ class Settings private constructor(private val prefs: SharedPreferences) {
     var lastUpdateCheck: Long
         get() = prefs.getLong(KEY_UPDATE_LAST_CHECK, 0L)
         set(v) = prefs.edit().putLong(KEY_UPDATE_LAST_CHECK, v).apply()
-
-    fun regenerateSecret(): String {
-        val fresh = Crypto.randomHex(16)
-        secret = fresh
-        return fresh
-    }
-
-    /** Builds the engine config from the stored settings. */
-    fun toProxyConfig(): ProxyConfig {
-        val cfg = ProxyConfig()
-        cfg.port = port
-        cfg.host = host
-        cfg.secret = secret
-        cfg.dcRedirects = runCatching { ProxyConfig.parseDcIpList(dcIp) }
-            .getOrElse { ProxyConfig.parseDcIpList(DEFAULT_DC_IP) }
-        cfg.relays = relays
-        cfg.relayFirst = relayFirst
-        cfg.verifyTls = verifyTls
-        cfg.disableSecure = noSecure
-        cfg.bufferSize = maxOf(4, bufKb) * 1024
-        cfg.poolSize = maxOf(0, poolSize)
-        cfg.fallbackCfproxy = cfproxy
-        cfg.cfproxyUserDomains =
-            if (cfUserDomainEnabled) ProxyConfig.coerceDomainList(cfUserDomain) else emptyList()
-        cfg.cfproxyWorkerDomains =
-            if (cfWorkerEnabled) ProxyConfig.coerceDomainList(cfWorkerDomain) else emptyList()
-        cfg.fakeTlsDomain = fakeTlsDomain
-        cfg.proxyProtocol = false
-        cfg.forceTestDc = forceTestDc
-        cfg.fragmentClientHello = tlsSplit
-        cfg.fragmentDelayMs = tlsSplitDelayMs.coerceIn(0, MAX_TLS_SPLIT_DELAY_MS)
-        cfg.frontingFirst = frontingFirst
-        cfg.frontingSni = frontingSni
-        cfg.bypassVpn = bypassVpn
-        cfg.mobileEvasion = mobileEvasion
-        return cfg
-    }
-
-    /** Returns an error string, or null when the current settings are valid. */
-    fun validate(): String? {
-        if (port !in 1..65535) return "Port must be between 1 and 65535"
-        if (host.isEmpty()) return "Host must not be empty"
-        if (host != "0.0.0.0" && host != "127.0.0.1" && !ProxyConfig.isIpv4(host)) {
-            return "Host must be an IPv4 address"
-        }
-        if (secret.length != 32 || !secret.all { it.isDigit() || it.lowercaseChar() in 'a'..'f' }) {
-            return "Secret must be exactly 32 hex characters"
-        }
-        runCatching { ProxyConfig.parseDcIpList(dcIp) }
-            .onFailure { return it.message ?: "Invalid DC:IP list" }
-        if (bufKb < 4) return "Buffer size must be at least 4 KB"
-        if (poolSize < 0) return "Pool size must be >= 0"
-        val ftls = fakeTlsDomain
-        if (ftls.isNotEmpty() && !ProxyConfig.isValidDomain(ftls)) {
-            return "Fake TLS domain is not a valid domain name"
-        }
-        if (cfUserDomainEnabled && ProxyConfig.coerceDomainList(cfUserDomain).isEmpty()) {
-            return "Enter at least one Cloudflare-proxied domain"
-        }
-        if (cfWorkerEnabled && ProxyConfig.coerceDomainList(cfWorkerDomain).isEmpty()) {
-            return "Enter at least one Cloudflare Worker domain"
-        }
-        if (tlsSplitDelayMs !in 0..MAX_TLS_SPLIT_DELAY_MS) {
-            return "TLS split delay must be between 0 and $MAX_TLS_SPLIT_DELAY_MS ms"
-        }
-        if (!ProxyConfig.isValidDomain(frontingSni)) {
-            return "Fronting SNI is not a valid domain name"
-        }
-        val badRelays = RelayEndpoint.invalidEntries(relays)
-        if (badRelays.isNotEmpty()) {
-            return "Invalid relay address: ${badRelays.first()}"
-        }
-        if (relayFirst && relays.isEmpty() && !cfWorkerEnabled) {
-            return "\"Relay first\" needs at least one relay or Worker"
-        }
-        return null
-    }
-
-    private fun splitList(raw: String?): List<String> {
-        if (raw.isNullOrBlank()) return emptyList()
-        return raw.split(',', ';', ' ', '\n')
-            .map { it.trim() }
-            .filter { it.isNotEmpty() }
-    }
 }
